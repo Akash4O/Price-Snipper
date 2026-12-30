@@ -13,6 +13,9 @@ import com.pricesniper.app.data.model.Store
 import com.pricesniper.app.data.prefs.SniperSettings
 import com.pricesniper.app.data.prefs.StoreSessionStatus
 import com.pricesniper.app.data.repository.StoreMatchDraft
+import com.pricesniper.app.engine.agent.AgentOrderIntent
+import com.pricesniper.app.engine.agent.RelevanceFilter
+import com.pricesniper.app.engine.agent.ShoppingAgentService
 import com.pricesniper.app.engine.scraper.MultiStoreSearchEngine
 import com.pricesniper.app.engine.scraper.PriceScraperEngine
 import com.pricesniper.app.engine.scraper.StoreSearchResult
@@ -35,7 +38,18 @@ data class MultiSearchUiState(
     val isSearching: Boolean = false,
     val query: String = "",
     val results: List<StoreSearchResult> = emptyList(),
-    val showMatchSheet: Boolean = false
+    val showMatchSheet: Boolean = false,
+    val prefillTargetPrice: Double = 0.0,
+    val prefillQuantity: Int = 1,
+    val prefillAutoCod: Boolean = false,
+    val agentNote: String = "",
+    val agentUsedAi: Boolean = false
+)
+
+data class AiConnectionUiState(
+    val isTesting: Boolean = false,
+    val lastOk: Boolean? = null,
+    val message: String = ""
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -72,6 +86,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _multiSearchState = MutableStateFlow(MultiSearchUiState())
     val multiSearchState: StateFlow<MultiSearchUiState> = _multiSearchState.asStateFlow()
 
+    private val _aiConnectionState = MutableStateFlow(AiConnectionUiState())
+    val aiConnectionState: StateFlow<AiConnectionUiState> = _aiConnectionState.asStateFlow()
+
+    private val _isParsingAiPrompt = MutableStateFlow(false)
+    val isParsingAiPrompt: StateFlow<Boolean> = _isParsingAiPrompt.asStateFlow()
+
     private var searchJob: Job? = null
 
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -91,7 +111,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _snackbarEvents.tryEmit("Cleared saved session for ${store.displayName}")
     }
 
-    fun startMultiStoreSearch(query: String) {
+    fun createWithAiPrompt(prompt: String) {
+        val clean = prompt.trim()
+        if (clean.isEmpty()) {
+            _snackbarEvents.tryEmit("Describe what to track, e.g. \"Track Casio 168WA under 1500, buy 1 on COD\"")
+            return
+        }
+        viewModelScope.launch {
+            _isParsingAiPrompt.value = true
+            try {
+                val intent: AgentOrderIntent = ShoppingAgentService.parseOrderPrompt(
+                    prompt = clean,
+                    apiKey = appSettings.getGeminiApiKey(),
+                    model = appSettings.settings.value.geminiModel
+                )
+                _snackbarEvents.tryEmit(
+                    "${if (intent.usedAi) "AI Agent" else "Local fallback"}: \"${intent.searchQuery}\" · " +
+                        (if (intent.targetPrice > 0) "≤${NotificationHelper.formatInr(intent.targetPrice)}" else "any price") +
+                        " · x${intent.quantity}" + (if (intent.autoCod) " · Auto-COD" else "")
+                )
+                startMultiStoreSearch(
+                    query = intent.searchQuery,
+                    prefillTargetPrice = intent.targetPrice,
+                    prefillQuantity = intent.quantity,
+                    prefillAutoCod = intent.autoCod,
+                    agentNote = intent.note,
+                    agentUsedAi = intent.usedAi
+                )
+            } finally {
+                _isParsingAiPrompt.value = false
+            }
+        }
+    }
+
+    fun startMultiStoreSearch(
+        query: String,
+        prefillTargetPrice: Double = 0.0,
+        prefillQuantity: Int = 1,
+        prefillAutoCod: Boolean = false,
+        agentNote: String = "",
+        agentUsedAi: Boolean = false
+    ) {
         val clean = query.trim()
         if (clean.isEmpty()) {
             _snackbarEvents.tryEmit("Enter a product name to search all 5 stores")
@@ -105,7 +165,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             isSearching = true,
             query = clean,
             results = initialResults,
-            showMatchSheet = true
+            showMatchSheet = true,
+            prefillTargetPrice = prefillTargetPrice,
+            prefillQuantity = prefillQuantity.coerceIn(1, 10),
+            prefillAutoCod = prefillAutoCod,
+            agentNote = agentNote,
+            agentUsedAi = agentUsedAi
         )
 
         searchJob = viewModelScope.launch {
@@ -114,12 +179,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     context = app,
                     query = clean,
                     onStoreUpdate = { updatedStoreResult ->
-                        val currentList = _multiSearchState.value.results.toMutableList()
-                        val idx = currentList.indexOfFirst { it.store == updatedStoreResult.store }
-                        if (idx >= 0) {
-                            currentList[idx] = updatedStoreResult
+                        val reranked = if (updatedStoreResult.candidates.size > 1) {
+                            updatedStoreResult.copy(
+                                candidates = RelevanceFilter.rankCandidates(clean, updatedStoreResult.candidates)
+                            )
                         } else {
-                            currentList.add(updatedStoreResult)
+                            updatedStoreResult
+                        }
+                        val currentList = _multiSearchState.value.results.toMutableList()
+                        val idx = currentList.indexOfFirst { it.store == reranked.store }
+                        if (idx >= 0) {
+                            currentList[idx] = reranked
+                        } else {
+                            currentList.add(reranked)
                         }
                         _multiSearchState.value = _multiSearchState.value.copy(results = currentList)
                     }
@@ -386,6 +458,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         appSettings.updateWifiOnly(wifiOnly)
         val interval = appSettings.settings.value.pollingIntervalMinutes
         WorkScheduler.schedulePeriodicChecks(app, interval, wifiOnly)
+    }
+
+    fun saveGeminiApiKey(apiKey: String) {
+        val clean = apiKey.trim()
+        if (clean.isEmpty()) {
+            _snackbarEvents.tryEmit("Paste a valid Gemini API key first")
+            return
+        }
+        appSettings.saveGeminiApiKey(clean)
+        _aiConnectionState.value = AiConnectionUiState(message = "Key saved encrypted on device")
+        _snackbarEvents.tryEmit("Gemini API key saved securely")
+    }
+
+    fun clearGeminiApiKey() {
+        appSettings.clearGeminiApiKey()
+        _aiConnectionState.value = AiConnectionUiState(message = "Key cleared — rule-based fallback active")
+        _snackbarEvents.tryEmit("Gemini API key cleared")
+    }
+
+    fun updateGeminiModel(model: String) {
+        appSettings.updateGeminiModel(model)
+        _aiConnectionState.value = AiConnectionUiState()
+    }
+
+    fun testGeminiConnection(pendingKeyInput: String = "") {
+        val keyToTest = pendingKeyInput.trim().ifBlank { appSettings.getGeminiApiKey() }
+        val model = appSettings.settings.value.geminiModel
+        viewModelScope.launch {
+            _aiConnectionState.value = AiConnectionUiState(isTesting = true, message = "Testing $model...")
+            val result = ShoppingAgentService.testConnection(keyToTest, model)
+            _aiConnectionState.value = AiConnectionUiState(
+                isTesting = false,
+                lastOk = result.ok,
+                message = result.message
+            )
+            _snackbarEvents.tryEmit(result.message)
+        }
     }
 
     fun triggerTestCountdown() {

@@ -1,7 +1,10 @@
 package com.pricesniper.app.data.prefs
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.webkit.CookieManager
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
 import com.pricesniper.app.data.model.Store
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -12,8 +15,16 @@ data class SniperSettings(
     val cancelCountdownSeconds: Int = 10,
     val pollingIntervalMinutes: Int = 30,
     val wifiOnly: Boolean = false,
-    val confirmedStores: Set<String> = emptySet()
-)
+    val confirmedStores: Set<String> = emptySet(),
+    val hasGeminiApiKey: Boolean = false,
+    val geminiModel: String = GEMINI_MODEL_DEFAULT
+) {
+    companion object {
+        const val GEMINI_MODEL_DEFAULT = "gemini-3.5-flash-lite"
+        const val GEMINI_MODEL_SECONDARY = "gemini-3.8-flash"
+        val SUPPORTED_GEMINI_MODELS = listOf(GEMINI_MODEL_DEFAULT, GEMINI_MODEL_SECONDARY)
+    }
+}
 
 data class StoreSessionStatus(
     val store: Store,
@@ -22,10 +33,29 @@ data class StoreSessionStatus(
 )
 
 class AppSettings(context: Context) {
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val securePrefs: SharedPreferences by lazy { createEncryptedPrefs(appContext) }
 
     private val _settings = MutableStateFlow(load())
     val settings: StateFlow<SniperSettings> = _settings.asStateFlow()
+
+    private fun createEncryptedPrefs(context: Context): SharedPreferences {
+        return runCatching {
+            val masterKey = MasterKey.Builder(context)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            EncryptedSharedPreferences.create(
+                context,
+                SECURE_PREFS_NAME,
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        }.getOrElse {
+            context.getSharedPreferences(SECURE_PREFS_FALLBACK, Context.MODE_PRIVATE)
+        }
+    }
 
     private fun load(): SniperSettings {
         val cap = prefs.getFloat(KEY_DAILY_CAP, 5000f).toDouble().coerceAtLeast(0.0)
@@ -35,13 +65,50 @@ class AppSettings(context: Context) {
         }
         val wifiOnly = prefs.getBoolean(KEY_WIFI_ONLY, false)
         val confirmed = prefs.getStringSet(KEY_CONFIRMED_STORES, emptySet())?.toSet() ?: emptySet()
+        val savedModel = prefs.getString(KEY_GEMINI_MODEL, SniperSettings.GEMINI_MODEL_DEFAULT)
+            ?.takeIf { it in SniperSettings.SUPPORTED_GEMINI_MODELS }
+            ?: SniperSettings.GEMINI_MODEL_DEFAULT
+        val hasKey = getGeminiApiKey().isNotBlank()
+
         return SniperSettings(
             maxDailySpendCap = cap,
             cancelCountdownSeconds = countdown,
             pollingIntervalMinutes = interval,
             wifiOnly = wifiOnly,
-            confirmedStores = confirmed
+            confirmedStores = confirmed,
+            hasGeminiApiKey = hasKey,
+            geminiModel = savedModel
         )
+    }
+
+    fun getGeminiApiKey(): String {
+        return runCatching { securePrefs.getString(KEY_GEMINI_API_KEY, "").orEmpty().trim() }
+            .getOrDefault("")
+    }
+
+    fun saveGeminiApiKey(apiKey: String) {
+        val clean = apiKey.trim()
+        runCatching {
+            securePrefs.edit().putString(KEY_GEMINI_API_KEY, clean).apply()
+        }
+        _settings.value = _settings.value.copy(hasGeminiApiKey = clean.isNotBlank())
+    }
+
+    fun clearGeminiApiKey() {
+        runCatching {
+            securePrefs.edit().remove(KEY_GEMINI_API_KEY).apply()
+        }
+        _settings.value = _settings.value.copy(hasGeminiApiKey = false)
+    }
+
+    fun updateGeminiModel(model: String) {
+        val sanitized = if (model in SniperSettings.SUPPORTED_GEMINI_MODELS) {
+            model
+        } else {
+            SniperSettings.GEMINI_MODEL_DEFAULT
+        }
+        prefs.edit().putString(KEY_GEMINI_MODEL, sanitized).apply()
+        _settings.value = _settings.value.copy(geminiModel = sanitized)
     }
 
     fun updateMaxDailySpendCap(cap: Double) {
@@ -151,11 +218,15 @@ class AppSettings(context: Context) {
 
     companion object {
         private const val PREFS_NAME = "price_sniper_prefs"
+        private const val SECURE_PREFS_NAME = "price_sniper_secure_prefs"
+        private const val SECURE_PREFS_FALLBACK = "price_sniper_secure_fallback"
         private const val KEY_DAILY_CAP = "max_daily_spend_cap"
         private const val KEY_COUNTDOWN_SECONDS = "cancel_countdown_seconds"
         private const val KEY_POLL_INTERVAL = "polling_interval_minutes"
         private const val KEY_WIFI_ONLY = "wifi_only"
         private const val KEY_CONFIRMED_STORES = "confirmed_stores"
+        private const val KEY_GEMINI_API_KEY = "gemini_api_key"
+        private const val KEY_GEMINI_MODEL = "gemini_model"
         private const val KEY_CANCEL_PREFIX = "cancel_order_"
     }
 }

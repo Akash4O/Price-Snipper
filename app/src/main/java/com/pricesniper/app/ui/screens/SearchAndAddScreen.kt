@@ -33,6 +33,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Edit
@@ -107,6 +108,9 @@ private enum class SearchMode(val label: String) {
 @Composable
 fun SearchAndAddScreen(
     multiSearchState: MultiSearchUiState,
+    hasGeminiApiKey: Boolean,
+    isParsingAiPrompt: Boolean,
+    onCreateWithAiPrompt: (String) -> Unit,
     onStartMultiSearch: (String) -> Unit,
     onDismissMatchSheet: () -> Unit,
     onReopenMatchSheet: () -> Unit,
@@ -227,7 +231,10 @@ fun SearchAndAddScreen(
                     UnifiedSearchBody(
                         query = query,
                         onQueryChange = { query = it },
+                        hasGeminiApiKey = hasGeminiApiKey,
+                        isParsingAiPrompt = isParsingAiPrompt,
                         multiSearchState = multiSearchState,
+                        onCreateWithAiPrompt = onCreateWithAiPrompt,
                         onSearchAll = { onStartMultiSearch(query) },
                         onReopenSheet = onReopenMatchSheet
                     )
@@ -433,15 +440,103 @@ fun SearchAndAddScreen(
 private fun UnifiedSearchBody(
     query: String,
     onQueryChange: (String) -> Unit,
+    hasGeminiApiKey: Boolean,
+    isParsingAiPrompt: Boolean,
     multiSearchState: MultiSearchUiState,
+    onCreateWithAiPrompt: (String) -> Unit,
     onSearchAll: () -> Unit,
     onReopenSheet: () -> Unit
 ) {
+    var aiPrompt by remember { mutableStateOf("") }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // 1-Prompt AI Shopping Agent Card
+        item {
+            SniperCard(
+                borderColor = SniperColors.Emerald.copy(alpha = 0.55f),
+                containerColor = SniperColors.Surface
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, null, tint = SniperColors.Emerald, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = "Create with AI Agent",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = SniperColors.TextPrimary
+                            )
+                        }
+                        StatusPill(
+                            text = if (hasGeminiApiKey) "GEMINI AI" else "LOCAL FALLBACK",
+                            color = if (hasGeminiApiKey) SniperColors.Emerald else SniperColors.TextSecondary,
+                            backgroundColor = if (hasGeminiApiKey) SniperColors.EmeraldContainer else SniperColors.SurfaceElevated
+                        )
+                    }
+
+                    Text(
+                        text = "Describe what you want in plain English — parses search query, target price (₹), quantity, and Auto-COD automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SniperColors.TextSecondary
+                    )
+
+                    OutlinedTextField(
+                        value = aiPrompt,
+                        onValueChange = { aiPrompt = it },
+                        placeholder = { Text("Track Casio 168WA under 1500, buy 1 on COD") },
+                        singleLine = false,
+                        maxLines = 2,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                        keyboardActions = KeyboardActions(onGo = { onCreateWithAiPrompt(aiPrompt) }),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = SniperColors.Emerald,
+                            unfocusedBorderColor = SniperColors.Border,
+                            focusedContainerColor = SniperColors.Background,
+                            unfocusedContainerColor = SniperColors.Background
+                        )
+                    )
+
+                    Button(
+                        onClick = { onCreateWithAiPrompt(aiPrompt) },
+                        enabled = aiPrompt.trim().length >= 3 && !isParsingAiPrompt && !multiSearchState.isSearching,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = SniperColors.Emerald),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(vertical = 11.dp)
+                    ) {
+                        if (isParsingAiPrompt) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = Color(0xFF04241A)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Parsing Prompt...", color = Color(0xFF04241A), fontWeight = FontWeight.Bold)
+                        } else {
+                            Icon(Icons.Default.AutoAwesome, null, modifier = Modifier.size(17.dp), tint = Color(0xFF04241A))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Create with AI Agent", color = Color(0xFF04241A), fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             SniperCard(borderColor = SniperColors.ElectricBlue.copy(alpha = 0.45f)) {
                 Column(
@@ -609,9 +704,17 @@ private fun ConfirmStoreMatchesSheet(
         .minOrNull() ?: 0.0
 
     var displayName by remember(searchState.query) { mutableStateOf(searchState.query) }
-    var targetPriceText by remember(searchState.query) { mutableStateOf("") }
-    var quantity by remember { mutableIntStateOf(1) }
-    var autoCod by remember { mutableStateOf(false) }
+    var targetPriceText by remember(searchState.query, searchState.prefillTargetPrice) {
+        mutableStateOf(
+            if (searchState.prefillTargetPrice > 0.0) searchState.prefillTargetPrice.toInt().toString() else ""
+        )
+    }
+    var quantity by remember(searchState.query, searchState.prefillQuantity) {
+        mutableIntStateOf(searchState.prefillQuantity.coerceIn(1, 10))
+    }
+    var autoCod by remember(searchState.query, searchState.prefillAutoCod) {
+        mutableStateOf(searchState.prefillAutoCod)
+    }
     var onlyInStock by remember { mutableStateOf(true) }
     var minSellerRating by remember { mutableFloatStateOf(0f) }
 
@@ -685,6 +788,13 @@ private fun ConfirmStoreMatchesSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = SniperColors.TextSecondary
                     )
+                    if (searchState.agentNote.isNotBlank()) {
+                        StatusPill(
+                            text = (if (searchState.agentUsedAi) "AI: " else "Fallback: ") + searchState.agentNote,
+                            color = if (searchState.agentUsedAi) SniperColors.Emerald else SniperColors.Amber,
+                            backgroundColor = if (searchState.agentUsedAi) SniperColors.EmeraldContainer else SniperColors.AmberContainer
+                        )
+                    }
                     if (searchState.isSearching) {
                         val doneCount = searchState.results.count {
                             it.status != StoreSearchStatus.PENDING && it.status != StoreSearchStatus.SEARCHING

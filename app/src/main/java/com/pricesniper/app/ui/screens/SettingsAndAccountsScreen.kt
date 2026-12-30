@@ -18,20 +18,30 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -51,28 +61,37 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.pricesniper.app.data.model.Store
 import com.pricesniper.app.data.prefs.SniperSettings
 import com.pricesniper.app.data.prefs.StoreSessionStatus
 import com.pricesniper.app.notifications.NotificationHelper
+import com.pricesniper.app.ui.AiConnectionUiState
 import com.pricesniper.app.ui.components.SniperCard
 import com.pricesniper.app.ui.components.StatusPill
 import com.pricesniper.app.ui.components.StoreBadge
 import com.pricesniper.app.ui.components.formatRupees
 import com.pricesniper.app.ui.theme.SniperColors
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsAndAccountsScreen(
     sessions: List<StoreSessionStatus>,
     settings: SniperSettings,
     todaySpend: Double,
+    aiConnectionState: AiConnectionUiState,
     onOpenStoreLogin: (Store) -> Unit,
     onClearStoreSession: (Store) -> Unit,
     onUpdateDailyCap: (Double) -> Unit,
     onUpdateCountdownSeconds: (Int) -> Unit,
     onUpdatePollingInterval: (Int) -> Unit,
     onUpdateWifiOnly: (Boolean) -> Unit,
+    onSaveGeminiKey: (String) -> Unit,
+    onClearGeminiKey: () -> Unit,
+    onUpdateGeminiModel: (String) -> Unit,
+    onTestGeminiConnection: (String) -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onTestCountdown: () -> Unit
 ) {
@@ -81,6 +100,9 @@ fun SettingsAndAccountsScreen(
     var capInput by remember(settings.maxDailySpendCap) {
         mutableStateOf(settings.maxDailySpendCap.toInt().toString())
     }
+    var geminiKeyInput by remember { mutableStateOf("") }
+    var showGeminiKey by remember { mutableStateOf(false) }
+    var modelMenuExpanded by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -340,6 +362,189 @@ fun SettingsAndAccountsScreen(
                                 checkedThumbColor = Color.White,
                                 checkedTrackColor = SniperColors.ElectricBlue
                             )
+                        )
+                    }
+                }
+            }
+        }
+
+        // AI Shopping Agent (Optional — BYO Gemini API Key)
+        item {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(top = 6.dp)
+            ) {
+                Icon(Icons.Default.AutoAwesome, null, tint = SniperColors.ElectricBlue, modifier = Modifier.size(18.dp))
+                Text(
+                    text = "AI Shopping Agent (Optional)",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = SniperColors.TextPrimary
+                )
+            }
+        }
+
+        item {
+            SniperCard(
+                borderColor = if (settings.hasGeminiApiKey) {
+                    SniperColors.ElectricBlue.copy(alpha = 0.55f)
+                } else {
+                    SniperColors.Border
+                }
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Gemini API Key (Encrypted)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = SniperColors.TextPrimary
+                        )
+                        StatusPill(
+                            text = if (settings.hasGeminiApiKey) "KEY SAVED" else "FALLBACK MODE",
+                            color = if (settings.hasGeminiApiKey) SniperColors.Emerald else SniperColors.TextSecondary,
+                            backgroundColor = if (settings.hasGeminiApiKey) SniperColors.EmeraldContainer else SniperColors.SurfaceElevated
+                        )
+                    }
+
+                    Text(
+                        text = "Stored securely via EncryptedSharedPreferences on-device. When unset or rate-limited (429), Price Sniper automatically falls back to deterministic local parsing & RelevanceFilter.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SniperColors.TextSecondary
+                    )
+
+                    OutlinedTextField(
+                        value = geminiKeyInput,
+                        onValueChange = { geminiKeyInput = it },
+                        placeholder = {
+                            Text(if (settings.hasGeminiApiKey) "•••••••••••• (saved — paste to replace)" else "Paste AIza... Gemini API key")
+                        },
+                        leadingIcon = { Icon(Icons.Default.Key, null, tint = SniperColors.TextSecondary) },
+                        trailingIcon = {
+                            IconButton(onClick = { showGeminiKey = !showGeminiKey }) {
+                                Icon(
+                                    if (showGeminiKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = "Toggle key visibility",
+                                    tint = SniperColors.TextSecondary
+                                )
+                            }
+                        },
+                        visualTransformation = if (showGeminiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = SniperColors.ElectricBlue,
+                            unfocusedBorderColor = SniperColors.Border,
+                            focusedContainerColor = SniperColors.Background,
+                            unfocusedContainerColor = SniperColors.Background
+                        )
+                    )
+
+                    ExposedDropdownMenuBox(
+                        expanded = modelMenuExpanded,
+                        onExpandedChange = { modelMenuExpanded = it }
+                    ) {
+                        OutlinedTextField(
+                            value = settings.geminiModel,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Gemini Model") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = modelMenuExpanded) },
+                            modifier = Modifier
+                                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                                .fillMaxWidth(),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = SniperColors.ElectricBlue,
+                                unfocusedBorderColor = SniperColors.Border,
+                                focusedContainerColor = SniperColors.Background,
+                                unfocusedContainerColor = SniperColors.Background
+                            )
+                        )
+                        ExposedDropdownMenu(
+                            expanded = modelMenuExpanded,
+                            onDismissRequest = { modelMenuExpanded = false }
+                        ) {
+                            SniperSettings.SUPPORTED_GEMINI_MODELS.forEach { model ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (model == SniperSettings.GEMINI_MODEL_DEFAULT) "$model (Default)" else model,
+                                            color = SniperColors.TextPrimary
+                                        )
+                                    },
+                                    onClick = {
+                                        onUpdateGeminiModel(model)
+                                        modelMenuExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                onSaveGeminiKey(geminiKeyInput)
+                                if (geminiKeyInput.isNotBlank()) geminiKeyInput = ""
+                            },
+                            enabled = geminiKeyInput.trim().isNotEmpty(),
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(containerColor = SniperColors.ElectricBlue),
+                            shape = RoundedCornerShape(9.dp)
+                        ) {
+                            Text("Save Key", fontWeight = FontWeight.SemiBold)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onClearGeminiKey()
+                                geminiKeyInput = ""
+                            },
+                            enabled = settings.hasGeminiApiKey || geminiKeyInput.isNotEmpty(),
+                            border = BorderStroke(1.dp, SniperColors.Crimson.copy(alpha = 0.6f)),
+                            shape = RoundedCornerShape(9.dp)
+                        ) {
+                            Text("Clear Key", color = SniperColors.Crimson)
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = { onTestGeminiConnection(geminiKeyInput) },
+                        enabled = !aiConnectionState.isTesting && (settings.hasGeminiApiKey || geminiKeyInput.trim().isNotEmpty()),
+                        modifier = Modifier.fillMaxWidth(),
+                        border = BorderStroke(1.dp, SniperColors.Emerald.copy(alpha = 0.6f)),
+                        shape = RoundedCornerShape(9.dp)
+                    ) {
+                        if (aiConnectionState.isTesting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = SniperColors.Emerald
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Testing Connection...", color = SniperColors.Emerald)
+                        } else {
+                            Text("Test Connection", color = SniperColors.Emerald, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    if (aiConnectionState.message.isNotBlank()) {
+                        Text(
+                            text = aiConnectionState.message,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = when (aiConnectionState.lastOk) {
+                                true -> SniperColors.Emerald
+                                false -> SniperColors.Crimson
+                                null -> SniperColors.TextSecondary
+                            }
                         )
                     }
                 }

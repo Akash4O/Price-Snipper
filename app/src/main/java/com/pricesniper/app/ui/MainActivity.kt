@@ -86,6 +86,8 @@ private fun PriceSniperRoot(viewModel: MainViewModel) {
     val isCheckingAll by viewModel.isCheckingAll.collectAsState()
     val sessions by viewModel.storeSessions.collectAsState()
     val multiSearchState by viewModel.multiSearchState.collectAsState()
+    val aiConnectionState by viewModel.aiConnectionState.collectAsState()
+    val isParsingAiPrompt by viewModel.isParsingAiPrompt.collectAsState()
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -170,6 +172,9 @@ private fun PriceSniperRoot(viewModel: MainViewModel) {
 
                 SniperTab.SEARCH -> SearchAndAddScreen(
                     multiSearchState = multiSearchState,
+                    hasGeminiApiKey = settings.hasGeminiApiKey,
+                    isParsingAiPrompt = isParsingAiPrompt,
+                    onCreateWithAiPrompt = viewModel::createWithAiPrompt,
                     onStartMultiSearch = viewModel::startMultiStoreSearch,
                     onDismissMatchSheet = viewModel::dismissMatchSheet,
                     onReopenMatchSheet = viewModel::reopenMatchSheet,
@@ -199,6 +204,7 @@ private fun PriceSniperRoot(viewModel: MainViewModel) {
                     sessions = sessions,
                     settings = settings,
                     todaySpend = todaySpend,
+                    aiConnectionState = aiConnectionState,
                     onOpenStoreLogin = { store ->
                         loginLauncher.launch(WebViewActivity.createLoginIntent(context, store))
                     },
@@ -207,6 +213,10 @@ private fun PriceSniperRoot(viewModel: MainViewModel) {
                     onUpdateCountdownSeconds = viewModel::updateCountdownSeconds,
                     onUpdatePollingInterval = viewModel::updatePollingInterval,
                     onUpdateWifiOnly = viewModel::updateWifiOnly,
+                    onSaveGeminiKey = viewModel::saveGeminiApiKey,
+                    onClearGeminiKey = viewModel::clearGeminiApiKey,
+                    onUpdateGeminiModel = viewModel::updateGeminiModel,
+                    onTestGeminiConnection = viewModel::testGeminiConnection,
                     onRequestNotificationPermission = {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
