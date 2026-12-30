@@ -11,6 +11,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.pricesniper.app.data.model.Store
+import com.pricesniper.app.engine.agent.RelevanceFilter
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -53,7 +54,7 @@ object MultiStoreSearchEngine {
         context: Context,
         query: String,
         stores: List<Store> = Store.entries,
-        onStoreUpdate: (StoreSearchResult) -> Unit
+        onStoreUpdate: suspend (StoreSearchResult) -> Unit
     ): List<StoreSearchResult> {
         val cleanQuery = query.trim()
         val appContext = context.applicationContext
@@ -113,8 +114,9 @@ object MultiStoreSearchEngine {
             val script = buildSearchScript(store, query)
             wv.evaluateJavascript(script) { raw ->
                 if (settled) return@evaluateJavascript
-                val candidates = parseCandidates(raw, store)
-                val ready = candidates.isNotEmpty() && (pageFinishedOnce || pollCount >= 4)
+                val rawCandidates = parseCandidates(raw, store)
+                val filteredCandidates = RelevanceFilter.filterAndRank(query, rawCandidates).take(2)
+                val ready = filteredCandidates.isNotEmpty() && (pageFinishedOnce || pollCount >= 4)
                 val exhausted = pollCount >= MAX_POLL_ATTEMPTS
 
                 when {
@@ -122,21 +124,22 @@ object MultiStoreSearchEngine {
                         StoreSearchResult(
                             store = store,
                             status = StoreSearchStatus.FOUND,
-                            candidates = candidates
+                            candidates = filteredCandidates
                         )
                     )
                     exhausted -> finish(
-                        if (candidates.isNotEmpty()) {
+                        if (filteredCandidates.isNotEmpty()) {
                             StoreSearchResult(
                                 store = store,
                                 status = StoreSearchStatus.FOUND,
-                                candidates = candidates
+                                candidates = filteredCandidates
                             )
                         } else {
                             StoreSearchResult(
                                 store = store,
                                 status = StoreSearchStatus.NO_MATCH,
-                                errorMessage = "No match extracted — add URL manually"
+                                candidates = emptyList(),
+                                errorMessage = "No exact match found"
                             )
                         }
                     )
@@ -240,7 +243,7 @@ object MultiStoreSearchEngine {
                     )
                 }
             }
-            list.take(2)
+            list.take(16)
         }.getOrElse { emptyList() }
     }
 
@@ -319,6 +322,72 @@ object MultiStoreSearchEngine {
       return score;
     }
 
+    function cleanText(s) {
+      return String(s || '').replace(/\s+/g, ' ').trim();
+    }
+
+    function isNoiseText(txt) {
+      if (!txt || txt.length < 3) return true;
+      var low = txt.toLowerCase();
+      if (low.indexOf('sponsored') === 0 || low.indexOf('free delivery') !== -1) return true;
+      if (low.indexOf('bought in past') !== -1 || low.indexOf('out of 5 stars') !== -1) return true;
+      if (/^[\u20B9$£\d,.\s%()+-]+$/.test(txt)) return true;
+      return false;
+    }
+
+    function combineBrandAndTitle(brand, fullTitle) {
+      var b = cleanText(brand);
+      var t = cleanText(fullTitle);
+      if (!b) return t;
+      if (!t) return b;
+      if (t.toLowerCase().indexOf(b.toLowerCase()) !== -1) return t;
+      if (b.toLowerCase().indexOf(t.toLowerCase()) !== -1) return b;
+      return b + ' ' + t;
+    }
+
+    function extractTitle(card, linkEl) {
+      // Amazon.in mobile & desktop cards put brand in first h2/span and full title in .s-title-instructions-style / a[href*="/dp/"]
+      var titleBox = card.querySelector('.s-title-instructions-style');
+      if (titleBox) {
+        var boxParts = [];
+        var h2Nodes = titleBox.querySelectorAll('h2, h2 span, a[href*="/dp/"] span, a[href*="/dp/"], .a-size-base-plus, .a-size-medium');
+        for (var hn = 0; hn < h2Nodes.length; hn++) {
+          var ht = cleanText(h2Nodes[hn].innerText || h2Nodes[hn].textContent || '');
+          if (!isNoiseText(ht) && boxParts.indexOf(ht) === -1) {
+            boxParts.push(ht);
+          }
+        }
+        if (boxParts.length > 0) {
+          boxParts.sort(function(a, b) { return b.length - a.length; });
+          var longest = boxParts[0];
+          var shortest = boxParts[boxParts.length - 1];
+          // Combine short brand label (e.g. "Casio") with full title (e.g. "Vintage A168WA-1WDF Digital Watch")
+          if (shortest.length <= 24 && longest.toLowerCase().indexOf(shortest.toLowerCase()) === -1) {
+            return combineBrandAndTitle(shortest, longest);
+          }
+          return longest;
+        }
+      }
+
+      var candidates = [];
+      var brandNode = card.querySelector('.a-row.a-size-base h2 span, h2.s-line-clamp-1, .product-brand');
+      var brandTxt = brandNode ? cleanText(brandNode.innerText || brandNode.textContent || '') : '';
+      if (isNoiseText(brandTxt)) brandTxt = '';
+
+      var nodes = card.querySelectorAll('h2 a span, h2 a, h2, h3, h4, .product-title, .p__name, div.KzDlHZ, a.wjcEIp, .product-product, a[href*="/dp/"], a[href*="/p/"]');
+      for (var n = 0; n < nodes.length; n++) {
+        var nt = cleanText(nodes[n].innerText || nodes[n].textContent || '');
+        if (!isNoiseText(nt)) candidates.push(nt);
+      }
+
+      var linkTitle = cleanText(linkEl.getAttribute('title') || linkEl.getAttribute('aria-label') || linkEl.innerText || '');
+      if (!isNoiseText(linkTitle)) candidates.push(linkTitle);
+
+      if (candidates.length === 0) return '';
+      candidates.sort(function(a, b) { return b.length - a.length; });
+      return combineBrandAndTitle(brandTxt, candidates[0]);
+    }
+
     function extractFromCard(card) {
       var linkEl = null;
       if (card.tagName === 'A' && card.getAttribute('href')) {
@@ -336,13 +405,7 @@ object MultiStoreSearchEngine {
       var url = absUrl(linkEl.getAttribute('href'));
       if (!url || url.indexOf('javascript:') === 0) return null;
 
-      var title = '';
-      var hEl = card.querySelector('h2, h3, h4, .product-title, .p__name, div.KzDlHZ, a.wjcEIp, h3.product-brand');
-      if (hEl) title = (hEl.innerText || hEl.textContent || '').trim();
-      var subEl = card.querySelector('.product-product');
-      if (subEl) title = (title + ' ' + (subEl.innerText || '').trim()).trim();
-      if (!title) title = (linkEl.getAttribute('title') || linkEl.innerText || '').trim();
-      title = title.replace(/\s+/g, ' ').trim();
+      var title = extractTitle(card, linkEl);
       if (title.length < 4) return null;
 
       var price = 0;
@@ -360,7 +423,7 @@ object MultiStoreSearchEngine {
       }
 
       return {
-        title: title.slice(0, 120),
+        title: title.slice(0, 160),
         price: price,
         url: url,
         score: scoreTitle(title) + (price > 0 ? 1 : 0)
@@ -371,7 +434,7 @@ object MultiStoreSearchEngine {
     var seen = {};
     for (var s = 0; s < cardSelectors.length; s++) {
       var cards = document.querySelectorAll(cardSelectors[s]);
-      for (var i = 0; i < cards.length && i < 24; i++) {
+      for (var i = 0; i < cards.length && i < 30; i++) {
         var item = extractFromCard(cards[i]);
         if (!item) continue;
         var key = item.url.split('?')[0];
@@ -379,11 +442,11 @@ object MultiStoreSearchEngine {
         seen[key] = true;
         results.push(item);
       }
-      if (results.length >= 4) break;
+      if (results.length >= 16) break;
     }
 
     results.sort(function(a, b) { return b.score - a.score; });
-    return JSON.stringify(results.slice(0, 2));
+    return JSON.stringify(results.slice(0, 16));
   } catch (e) {
     return JSON.stringify([]);
   }

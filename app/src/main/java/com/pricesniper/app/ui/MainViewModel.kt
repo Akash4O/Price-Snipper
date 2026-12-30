@@ -179,19 +179,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     context = app,
                     query = clean,
                     onStoreUpdate = { updatedStoreResult ->
-                        val reranked = if (updatedStoreResult.candidates.size > 1) {
-                            updatedStoreResult.copy(
-                                candidates = RelevanceFilter.rankCandidates(clean, updatedStoreResult.candidates)
-                            )
+                        val finalResult = if (updatedStoreResult.status == StoreSearchStatus.FOUND && updatedStoreResult.candidates.isNotEmpty()) {
+                            val strictMatches = RelevanceFilter.filterAndRank(clean, updatedStoreResult.candidates)
+                            if (strictMatches.isEmpty()) {
+                                StoreSearchResult(
+                                    store = updatedStoreResult.store,
+                                    status = StoreSearchStatus.NO_MATCH,
+                                    candidates = emptyList(),
+                                    errorMessage = "No exact match found"
+                                )
+                            } else {
+                                val apiKey = appSettings.getGeminiApiKey()
+                                val model = appSettings.settings.value.geminiModel
+                                if (apiKey.isNotBlank()) {
+                                    val aiPick = ShoppingAgentService.pickExactMatch(
+                                        query = clean,
+                                        storeDisplayName = updatedStoreResult.store.displayName,
+                                        candidates = strictMatches,
+                                        apiKey = apiKey,
+                                        model = model
+                                    )
+                                    val idx = aiPick.selectedIndex
+                                    if (idx == null) {
+                                        StoreSearchResult(
+                                            store = updatedStoreResult.store,
+                                            status = StoreSearchStatus.NO_MATCH,
+                                            candidates = emptyList(),
+                                            errorMessage = aiPick.reason.ifBlank { "No exact match found" }
+                                        )
+                                    } else {
+                                        val ordered = listOf(strictMatches[idx]) +
+                                            strictMatches.filterIndexed { i, _ -> i != idx }
+                                        updatedStoreResult.copy(candidates = ordered)
+                                    }
+                                } else {
+                                    updatedStoreResult.copy(candidates = strictMatches)
+                                }
+                            }
                         } else {
                             updatedStoreResult
                         }
+
                         val currentList = _multiSearchState.value.results.toMutableList()
-                        val idx = currentList.indexOfFirst { it.store == reranked.store }
+                        val idx = currentList.indexOfFirst { it.store == finalResult.store }
                         if (idx >= 0) {
-                            currentList[idx] = reranked
+                            currentList[idx] = finalResult
                         } else {
-                            currentList.add(reranked)
+                            currentList.add(finalResult)
                         }
                         _multiSearchState.value = _multiSearchState.value.copy(results = currentList)
                     }

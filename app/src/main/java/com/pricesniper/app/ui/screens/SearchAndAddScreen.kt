@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
@@ -79,6 +80,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -92,6 +94,7 @@ import com.pricesniper.app.engine.scraper.SiteAdapterRegistry
 import com.pricesniper.app.engine.scraper.StoreSearchResult
 import com.pricesniper.app.engine.scraper.StoreSearchStatus
 import com.pricesniper.app.ui.MultiSearchUiState
+import com.pricesniper.app.ui.WebViewActivity
 import com.pricesniper.app.ui.components.SniperCard
 import com.pricesniper.app.ui.components.StatusPill
 import com.pricesniper.app.ui.components.StoreBadge
@@ -680,6 +683,7 @@ private fun ConfirmStoreMatchesSheet(
         selected: List<StoreMatchDraft>
     ) -> Unit
 ) {
+    val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val checkedMap = remember(searchState.query) { mutableStateMapOf<Store, Boolean>() }
@@ -687,11 +691,15 @@ private fun ConfirmStoreMatchesSheet(
     val manualUrlMap = remember(searchState.query) { mutableStateMapOf<Store, String>() }
     val editingStoreMap = remember(searchState.query) { mutableStateMapOf<Store, Boolean>() }
 
-    // Auto-check valid matches as each store completes
+    // Only auto-check valid FOUND matches; ensure NO_MATCH / AI-rejected stores stay unchecked
     LaunchedEffect(searchState.results) {
         searchState.results.forEach { res ->
             if (res.status == StoreSearchStatus.FOUND && res.candidates.isNotEmpty() && !checkedMap.containsKey(res.store)) {
                 checkedMap[res.store] = true
+            } else if ((res.status == StoreSearchStatus.NO_MATCH || res.status == StoreSearchStatus.ERROR) &&
+                manualUrlMap[res.store].isNullOrBlank()
+            ) {
+                checkedMap[res.store] = false
             }
         }
     }
@@ -878,7 +886,7 @@ private fun ConfirmStoreMatchesSheet(
                                     if (manualUrl.startsWith("http")) {
                                         StatusPill("MANUAL URL", SniperColors.ElectricBlue, SniperColors.BlueContainer)
                                     } else {
-                                        Text("No match", style = MaterialTheme.typography.labelSmall, color = SniperColors.Amber)
+                                        Text("No exact match found", style = MaterialTheme.typography.labelSmall, color = SniperColors.Amber)
                                     }
                                 }
                             }
@@ -942,17 +950,49 @@ private fun ConfirmStoreMatchesSheet(
                                 }
                             }
 
-                            TextButton(
-                                onClick = { editingStoreMap[store] = !editing },
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Icon(Icons.Default.Edit, null, modifier = Modifier.size(14.dp), tint = SniperColors.ElectricBlue)
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = if (chosenCandidate != null || manualUrl.isNotBlank()) "Edit URL" else "Add URL",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = SniperColors.ElectricBlue
-                                )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                val urlToOpen = manualUrl.trim().takeIf { it.startsWith("http") }
+                                    ?: chosenCandidate?.productUrl
+                                if (!urlToOpen.isNullOrBlank()) {
+                                    TextButton(
+                                        onClick = {
+                                            context.startActivity(
+                                                WebViewActivity.createBrowseIntent(
+                                                    context = context,
+                                                    url = urlToOpen,
+                                                    title = chosenCandidate?.matchedTitle ?: "${store.displayName} listing",
+                                                    storeId = store.name
+                                                )
+                                            )
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.OpenInNew,
+                                            contentDescription = "Open listing",
+                                            modifier = Modifier.size(14.dp),
+                                            tint = SniperColors.Emerald
+                                        )
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text(
+                                            text = "Open",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = SniperColors.Emerald
+                                        )
+                                    }
+                                }
+                                TextButton(
+                                    onClick = { editingStoreMap[store] = !editing },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Icon(Icons.Default.Edit, null, modifier = Modifier.size(14.dp), tint = SniperColors.ElectricBlue)
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = if (chosenCandidate != null || manualUrl.isNotBlank()) "Edit URL" else "Add URL",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SniperColors.ElectricBlue
+                                    )
+                                }
                             }
                         }
 
@@ -1140,6 +1180,7 @@ private fun SingleProductTrackSheet(
     onDismiss: () -> Unit,
     onConfirm: (String, Double, Int, Boolean, Boolean, Float) -> Unit
 ) {
+    val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var title by remember { mutableStateOf(draft.matchedTitle) }
     var targetPriceText by remember {

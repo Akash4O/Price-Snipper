@@ -1,5 +1,6 @@
 package com.pricesniper.app.engine.agent
 
+import com.pricesniper.app.engine.scraper.SearchCandidate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -22,6 +23,12 @@ data class AgentOrderIntent(
 data class GeminiConnectionResult(
     val ok: Boolean,
     val message: String
+)
+
+data class AiMatchSelection(
+    val selectedIndex: Int?,
+    val reason: String,
+    val usedAi: Boolean
 )
 
 /**
@@ -168,6 +175,78 @@ User request: "$cleanPrompt"
             quantity = qty,
             autoCod = autoCod,
             usedAi = false
+        )
+    }
+
+    /**
+     * Asks Gemini to verify scraped candidates against the user's exact query.
+     * Enforces returning `selectedIndex: null` whenever none of the candidates
+     * is the exact product (wrong brand, wrong model, accessory, or variant).
+     */
+    suspend fun pickExactMatch(
+        query: String,
+        storeDisplayName: String,
+        candidates: List<SearchCandidate>,
+        apiKey: String,
+        model: String
+    ): AiMatchSelection = withContext(Dispatchers.IO) {
+        if (candidates.isEmpty()) {
+            return@withContext AiMatchSelection(null, "No exact match found", usedAi = false)
+        }
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            return@withContext AiMatchSelection(
+                selectedIndex = 0,
+                reason = "Verified by strict brand/model filter",
+                usedAi = false
+            )
+        }
+
+        val candidatesJson = JSONArray()
+        candidates.forEachIndexed { idx, c ->
+            candidatesJson.put(
+                JSONObject().apply {
+                    put("index", idx)
+                    put("title", c.matchedTitle)
+                    put("price", c.price)
+                }
+            )
+        }
+
+        val instruction = """
+You are a strict e-commerce product verifier for Price Sniper.
+User searched for: "$query"
+Store: "$storeDisplayName"
+Candidates:
+$candidatesJson
+
+Select the index of the candidate that is the EXACT product requested (matching brand AND exact model number, NOT an accessory/case/strap/different brand/different model).
+If NONE of the candidates is the exact product, return null for selectedIndex. Never guess or settle for a similar item.
+Return ONLY valid JSON:
+{
+  "selectedIndex": integer or null,
+  "reason": string (short explanation, max 12 words)
+}
+        """.trimIndent()
+
+        val result = callGeminiJson(cleanKey, model, instruction)
+        result.fold(
+            onSuccess = { raw ->
+                runCatching {
+                    val obj = JSONObject(raw)
+                    val isNull = obj.isNull("selectedIndex")
+                    val idx = if (isNull) null else obj.optInt("selectedIndex", -1).takeIf { it in candidates.indices }
+                    val reason = obj.optString("reason", "").ifBlank {
+                        if (idx == null) "AI rejected non-matching candidates" else "Verified by $model"
+                    }
+                    AiMatchSelection(selectedIndex = idx, reason = reason, usedAi = true)
+                }.getOrElse {
+                    AiMatchSelection(0, "Fallback: strict local filter", usedAi = false)
+                }
+            },
+            onFailure = {
+                AiMatchSelection(0, "Fallback: strict local filter", usedAi = false)
+            }
         )
     }
 
