@@ -84,8 +84,12 @@ enum class Store(
 
     companion object {
         fun fromId(id: String): Store {
-            return entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: AMAZON_IN
+            return entries.firstOrNull {
+                it.id.equals(id, ignoreCase = true) || it.name.equals(id, ignoreCase = true)
+            } ?: AMAZON_IN
         }
+
+        fun fromName(name: String): Store = fromId(name)
 
         fun detectFromUrl(url: String): Store? {
             val lower = url.lowercase()

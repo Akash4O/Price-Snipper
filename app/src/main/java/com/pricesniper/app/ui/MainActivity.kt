@@ -85,6 +85,7 @@ private fun PriceSniperRoot(viewModel: MainViewModel) {
     val checkingIds by viewModel.checkingProductIds.collectAsState()
     val isCheckingAll by viewModel.isCheckingAll.collectAsState()
     val sessions by viewModel.storeSessions.collectAsState()
+    val multiSearchState by viewModel.multiSearchState.collectAsState()
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -162,23 +163,26 @@ private fun PriceSniperRoot(viewModel: MainViewModel) {
                     onRearm = viewModel::rearmProduct,
                     onUpdateProduct = viewModel::updateProduct,
                     onDeleteProduct = viewModel::deleteProduct,
-                    onAddListing = viewModel::addCrossStoreListing,
+                    onUpsertListing = viewModel::upsertStoreListing,
                     onDeleteListing = viewModel::deleteListing,
                     onNavigateToSearch = { currentTab = SniperTab.SEARCH }
                 )
 
                 SniperTab.SEARCH -> SearchAndAddScreen(
-                    onAddProduct = { title, url, store, target, qty, autoCod, onlyInStock, minRating, initialPrice ->
-                        viewModel.addTrackedProduct(
-                            title = title,
-                            url = url,
-                            store = store,
+                    multiSearchState = multiSearchState,
+                    onStartMultiSearch = viewModel::startMultiStoreSearch,
+                    onDismissMatchSheet = viewModel::dismissMatchSheet,
+                    onReopenMatchSheet = viewModel::reopenMatchSheet,
+                    onAddUnifiedProduct = { displayName, searchQuery, target, qty, autoCod, onlyInStock, minRating, selected ->
+                        viewModel.addUnifiedTrackedProduct(
+                            displayName = displayName,
+                            searchQuery = searchQuery,
                             targetPrice = target,
                             quantity = qty,
                             autoCodEnabled = autoCod,
                             onlyInStock = onlyInStock,
                             minSellerRating = minRating,
-                            initialPrice = initialPrice
+                            selectedListings = selected
                         )
                         currentTab = SniperTab.WATCHLIST
                     }

@@ -39,16 +39,19 @@ class PreOrderCountdownService : Service() {
                 serviceScope.launch(Dispatchers.IO) {
                     val product = app.repository.getProductById(productId)
                     if (product != null) {
-                        val store = Store.fromId(product.bestStoreId)
+                        val store = Store.fromName(product.bestStore)
+                        val winningUrl = app.repository.getListingsForProduct(product.id)
+                            .firstOrNull { it.storeName.equals(product.bestStore, ignoreCase = true) }
+                            ?.productUrl.orEmpty()
                         app.repository.logOrderAttempt(
                             productId = product.id,
-                            productTitle = product.title,
+                            productTitle = product.displayName,
                             store = store,
                             status = OrderStatus.CANCELLED_BY_USER,
-                            priceAtAttempt = product.currentPrice,
+                            priceAtAttempt = product.lowestCurrentPrice,
                             quantity = product.quantity,
                             message = "Cancelled during pre-order countdown notification",
-                            productUrl = product.url
+                            productUrl = winningUrl
                         )
                     }
                     app.settings.clearCancelRequested(productId)

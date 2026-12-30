@@ -6,16 +6,21 @@ import androidx.lifecycle.viewModelScope
 import com.pricesniper.app.PriceSniperApp
 import com.pricesniper.app.data.local.OrderAttemptEntity
 import com.pricesniper.app.data.local.PriceHistoryEntity
-import com.pricesniper.app.data.local.ProductListingEntity
+import com.pricesniper.app.data.local.StoreListingEntity
 import com.pricesniper.app.data.local.TrackedProductEntity
 import com.pricesniper.app.data.model.OrderStatus
 import com.pricesniper.app.data.model.Store
 import com.pricesniper.app.data.prefs.SniperSettings
 import com.pricesniper.app.data.prefs.StoreSessionStatus
+import com.pricesniper.app.data.repository.StoreMatchDraft
+import com.pricesniper.app.engine.scraper.MultiStoreSearchEngine
 import com.pricesniper.app.engine.scraper.PriceScraperEngine
+import com.pricesniper.app.engine.scraper.StoreSearchResult
+import com.pricesniper.app.engine.scraper.StoreSearchStatus
 import com.pricesniper.app.engine.worker.PreOrderCountdownService
 import com.pricesniper.app.engine.worker.WorkScheduler
 import com.pricesniper.app.notifications.NotificationHelper
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -26,6 +31,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+data class MultiSearchUiState(
+    val isSearching: Boolean = false,
+    val query: String = "",
+    val results: List<StoreSearchResult> = emptyList(),
+    val showMatchSheet: Boolean = false
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as PriceSniperApp
     private val repo = app.repository
@@ -34,7 +46,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val products: StateFlow<List<TrackedProductEntity>> = repo.trackedProducts
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val listings: StateFlow<List<ProductListingEntity>> = repo.allListings
+    val listings: StateFlow<List<StoreListingEntity>> = repo.allListings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val orderAttempts: StateFlow<List<OrderAttemptEntity>> = repo.orderAttempts
@@ -57,6 +69,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _storeSessions = MutableStateFlow<List<StoreSessionStatus>>(emptyList())
     val storeSessions: StateFlow<List<StoreSessionStatus>> = _storeSessions.asStateFlow()
 
+    private val _multiSearchState = MutableStateFlow(MultiSearchUiState())
+    val multiSearchState: StateFlow<MultiSearchUiState> = _multiSearchState.asStateFlow()
+
+    private var searchJob: Job? = null
+
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
 
@@ -74,33 +91,90 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _snackbarEvents.tryEmit("Cleared saved session for ${store.displayName}")
     }
 
-    fun addTrackedProduct(
-        title: String,
-        url: String,
-        store: Store,
+    fun startMultiStoreSearch(query: String) {
+        val clean = query.trim()
+        if (clean.isEmpty()) {
+            _snackbarEvents.tryEmit("Enter a product name to search all 5 stores")
+            return
+        }
+        searchJob?.cancel()
+        val initialResults = Store.entries.map {
+            StoreSearchResult(store = it, status = StoreSearchStatus.PENDING)
+        }
+        _multiSearchState.value = MultiSearchUiState(
+            isSearching = true,
+            query = clean,
+            results = initialResults,
+            showMatchSheet = true
+        )
+
+        searchJob = viewModelScope.launch {
+            try {
+                MultiStoreSearchEngine.searchAllStores(
+                    context = app,
+                    query = clean,
+                    onStoreUpdate = { updatedStoreResult ->
+                        val currentList = _multiSearchState.value.results.toMutableList()
+                        val idx = currentList.indexOfFirst { it.store == updatedStoreResult.store }
+                        if (idx >= 0) {
+                            currentList[idx] = updatedStoreResult
+                        } else {
+                            currentList.add(updatedStoreResult)
+                        }
+                        _multiSearchState.value = _multiSearchState.value.copy(results = currentList)
+                    }
+                )
+            } finally {
+                _multiSearchState.value = _multiSearchState.value.copy(isSearching = false)
+            }
+        }
+    }
+
+    fun dismissMatchSheet() {
+        searchJob?.cancel()
+        _multiSearchState.value = _multiSearchState.value.copy(
+            isSearching = false,
+            showMatchSheet = false
+        )
+    }
+
+    fun reopenMatchSheet() {
+        if (_multiSearchState.value.results.isNotEmpty()) {
+            _multiSearchState.value = _multiSearchState.value.copy(showMatchSheet = true)
+        }
+    }
+
+    fun addUnifiedTrackedProduct(
+        displayName: String,
+        searchQuery: String,
         targetPrice: Double,
         quantity: Int,
         autoCodEnabled: Boolean,
         onlyInStock: Boolean,
         minSellerRating: Float,
-        initialPrice: Double = 0.0,
-        extraStoreUrls: List<Pair<Store, String>> = emptyList()
+        selectedListings: List<StoreMatchDraft>
     ) {
+        if (selectedListings.isEmpty()) {
+            _snackbarEvents.tryEmit("Select at least one store listing to track")
+            return
+        }
         viewModelScope.launch {
-            val id = repo.addProduct(
-                title = title,
-                url = url,
-                store = store,
+            val id = repo.addUnifiedProduct(
+                displayName = displayName,
+                searchQuery = searchQuery,
                 targetPrice = targetPrice,
                 quantity = quantity,
                 autoCodEnabled = autoCodEnabled,
                 onlyInStock = onlyInStock,
                 minSellerRating = minSellerRating,
-                initialPrice = initialPrice,
-                extraStoreUrls = extraStoreUrls
+                listings = selectedListings
             )
-            _snackbarEvents.tryEmit("Tracking added on ${store.displayName}")
-            if (initialPrice <= 0.0) {
+            _multiSearchState.value = _multiSearchState.value.copy(showMatchSheet = false)
+            _snackbarEvents.tryEmit(
+                "Tracking across ${selectedListings.size} store${if (selectedListings.size == 1) "" else "s"}"
+            )
+            val missingPrice = selectedListings.any { it.currentPrice <= 0.0 }
+            if (missingPrice) {
                 repo.getProductById(id)?.let { checkProductNow(it) }
             }
         }
@@ -109,7 +183,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateProduct(product: TrackedProductEntity) {
         viewModelScope.launch {
             repo.updateProduct(product)
-            _snackbarEvents.tryEmit("Updated ${product.title.take(30)}")
+            _snackbarEvents.tryEmit("Updated ${product.displayName.take(28)}")
         }
     }
 
@@ -120,22 +194,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun addCrossStoreListing(productId: Long, url: String) {
+    fun upsertStoreListing(productId: Long, store: Store, url: String) {
         val clean = url.trim()
-        val store = Store.detectFromUrl(clean)
-        if (store == null) {
-            _snackbarEvents.tryEmit("Unsupported URL — use Amazon.in, Flipkart, Croma, Reliance Digital, or Myntra")
+        if (!clean.startsWith("http")) {
+            _snackbarEvents.tryEmit("Enter a valid https:// product URL")
             return
         }
         viewModelScope.launch {
-            repo.addListing(productId, store, clean)
-            _snackbarEvents.tryEmit("Added ${store.displayName} comparison link")
+            repo.upsertStoreListing(productId, store, clean)
+            repo.refreshParentSummary(productId)
+            _snackbarEvents.tryEmit("Saved ${store.displayName} URL")
         }
     }
 
-    fun deleteListing(listingId: Long) {
+    fun deleteListing(productId: Long, listingId: Long) {
         viewModelScope.launch {
             repo.deleteListing(listingId)
+            repo.refreshParentSummary(productId)
         }
     }
 
@@ -151,7 +226,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun rearmProduct(product: TrackedProductEntity) {
         viewModelScope.launch {
             repo.rearmProduct(product.id)
-            _snackbarEvents.tryEmit("Re-armed ${product.title.take(28)}")
+            _snackbarEvents.tryEmit("Re-armed ${product.displayName.take(28)}")
         }
     }
 
@@ -160,100 +235,103 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _checkingProductIds.value = _checkingProductIds.value + product.id
             try {
-                val primaryStore = Store.fromId(product.storeId)
-                val primaryResult = PriceScraperEngine.scrapeProduct(app, product.url, primaryStore)
-                var updated = repo.recordScrapeResult(product, primaryStore, primaryResult)
-
-                var bestPrice = if (primaryResult.success) primaryResult.currentPrice else 0.0
-                var bestStore = primaryStore
-                var bestUrl = product.url
-                var bestInStock = primaryResult.inStock
-
-                val extraListings = repo.getListingsForProduct(product.id)
-                for (listing in extraListings) {
-                    val altStore = Store.fromId(listing.storeId)
-                    val altRes = PriceScraperEngine.scrapeProduct(app, listing.url, altStore)
-                    updated = repo.recordScrapeResult(updated, altStore, altRes, listing)
-                    if (altRes.success && altRes.currentPrice > 0.0 && altRes.inStock) {
-                        if (bestPrice <= 0.0 || altRes.currentPrice < bestPrice) {
-                            bestPrice = altRes.currentPrice
-                            bestStore = altStore
-                            bestUrl = listing.url
-                            bestInStock = altRes.inStock
-                        }
-                    }
-                }
-
-                if (bestPrice <= 0.0) {
-                    _snackbarEvents.tryEmit(
-                        primaryResult.errorMessage.ifBlank { "Could not read price — try opening in WebView" }
-                    )
+                val productListings = repo.getListingsForProduct(product.id)
+                if (productListings.isEmpty()) {
+                    _snackbarEvents.tryEmit("No store URLs linked — edit product to add stores")
                     return@launch
                 }
 
-                val stockLabel = if (bestInStock) "In stock" else "Out of stock"
-                val hitTarget = bestPrice <= updated.targetPrice && (!updated.onlyInStock || bestInStock)
+                val updatedListings = mutableListOf<StoreListingEntity>()
+                for (listing in productListings) {
+                    val store = Store.fromName(listing.storeName)
+                    val res = PriceScraperEngine.scrapeProduct(app, listing.productUrl, store)
+                    updatedListings.add(repo.recordListingScrapeResult(listing, res))
+                }
 
-                if (hitTarget) {
+                val refreshed = repo.refreshParentSummary(product.id) ?: return@launch
+                val eligible = updatedListings.filter { listing ->
+                    val stockOk = !refreshed.onlyInStock || listing.inStock
+                    val ratingOk = refreshed.minSellerRating <= 0f ||
+                        listing.sellerRating <= 0f ||
+                        listing.sellerRating >= refreshed.minSellerRating
+                    listing.currentPrice > 0.0 &&
+                        listing.currentPrice <= refreshed.targetPrice &&
+                        stockOk &&
+                        ratingOk
+                }
+
+                if (eligible.isNotEmpty()) {
+                    val winner = eligible.minByOrNull { it.currentPrice }!!
+                    val winStore = Store.fromName(winner.storeName)
                     repo.logOrderAttempt(
-                        productId = updated.id,
-                        productTitle = updated.title,
-                        store = bestStore,
+                        productId = refreshed.id,
+                        productTitle = refreshed.displayName,
+                        store = winStore,
                         status = OrderStatus.PRICE_DROP,
-                        priceAtAttempt = bestPrice,
-                        quantity = updated.quantity,
-                        message = "Manual check hit target ${NotificationHelper.formatInr(updated.targetPrice)}",
-                        productUrl = bestUrl
+                        priceAtAttempt = winner.currentPrice,
+                        quantity = refreshed.quantity,
+                        message = "Lowest eligible store: ${winStore.displayName} at ${NotificationHelper.formatInr(winner.currentPrice)}",
+                        productUrl = winner.productUrl
                     )
 
-                    if (updated.autoCodEnabled && !updated.orderAttempted) {
+                    if (refreshed.autoCodEnabled && !refreshed.orderAttempted) {
                         val currentSettings = appSettings.settings.value
-                        val total = bestPrice * updated.quantity
+                        val total = winner.currentPrice * refreshed.quantity
                         val spent = repo.getTodaySpend()
                         if (spent + total > currentSettings.maxDailySpendCap) {
                             val rem = (currentSettings.maxDailySpendCap - spent).coerceAtLeast(0.0)
                             repo.logOrderAttempt(
-                                productId = updated.id,
-                                productTitle = updated.title,
-                                store = bestStore,
+                                productId = refreshed.id,
+                                productTitle = refreshed.displayName,
+                                store = winStore,
                                 status = OrderStatus.CAP_REACHED,
-                                priceAtAttempt = bestPrice,
-                                quantity = updated.quantity,
+                                priceAtAttempt = winner.currentPrice,
+                                quantity = refreshed.quantity,
                                 message = "Blocked: exceeds remaining daily cap ${NotificationHelper.formatInr(rem)}",
-                                productUrl = bestUrl
+                                productUrl = winner.productUrl
                             )
-                            _snackbarEvents.tryEmit("Target hit, blocked by daily spend cap!")
+                            _snackbarEvents.tryEmit("Target hit on ${winStore.displayName}, blocked by spend cap!")
                         } else {
-                            repo.setOrderAttempted(updated.id, true)
+                            // Lock parent immediately so no duplicate order triggers across stores
+                            repo.setOrderAttempted(refreshed.id, true)
                             PreOrderCountdownService.startCountdown(
                                 context = app,
-                                productId = updated.id,
-                                productTitle = updated.title,
-                                productUrl = bestUrl,
-                                store = bestStore,
-                                currentPrice = bestPrice,
-                                targetPrice = updated.targetPrice,
-                                quantity = updated.quantity,
+                                productId = refreshed.id,
+                                productTitle = refreshed.displayName,
+                                productUrl = winner.productUrl,
+                                store = winStore,
+                                currentPrice = winner.currentPrice,
+                                targetPrice = refreshed.targetPrice,
+                                quantity = refreshed.quantity,
                                 countdownSeconds = currentSettings.cancelCountdownSeconds,
                                 isTest = false
                             )
-                            _snackbarEvents.tryEmit("Target hit! ${currentSettings.cancelCountdownSeconds}s Cancel Countdown started")
+                            _snackbarEvents.tryEmit(
+                                "Winner: ${winStore.displayName} (${NotificationHelper.formatInr(winner.currentPrice)})! Countdown started"
+                            )
                         }
                     } else {
                         NotificationHelper.showTargetPriceHitNotification(
                             context = app,
-                            productId = updated.id,
-                            productTitle = updated.title,
-                            productUrl = bestUrl,
-                            store = bestStore,
-                            currentPrice = bestPrice,
-                            targetPrice = updated.targetPrice,
-                            quantity = updated.quantity
+                            productId = refreshed.id,
+                            productTitle = refreshed.displayName,
+                            productUrl = winner.productUrl,
+                            store = winStore,
+                            currentPrice = winner.currentPrice,
+                            targetPrice = refreshed.targetPrice,
+                            quantity = refreshed.quantity
                         )
-                        _snackbarEvents.tryEmit("Deal found! ${NotificationHelper.formatInr(bestPrice)} on ${bestStore.displayName}")
+                        _snackbarEvents.tryEmit(
+                            "Deal found! ${NotificationHelper.formatInr(winner.currentPrice)} on ${winStore.displayName}"
+                        )
                     }
+                } else if (refreshed.lowestCurrentPrice > 0.0) {
+                    val bestStore = Store.fromName(refreshed.bestStore)
+                    _snackbarEvents.tryEmit(
+                        "Best live: ${NotificationHelper.formatInr(refreshed.lowestCurrentPrice)} on ${bestStore.displayName}"
+                    )
                 } else {
-                    _snackbarEvents.tryEmit("${bestStore.displayName}: ${NotificationHelper.formatInr(bestPrice)} ($stockLabel)")
+                    _snackbarEvents.tryEmit("Could not read prices — check linked store URLs")
                 }
             } finally {
                 _checkingProductIds.value = _checkingProductIds.value - product.id
@@ -272,7 +350,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _isCheckingAll.value = true
             try {
                 WorkScheduler.enqueueImmediateCheck(app)
-                _snackbarEvents.tryEmit("Background check queued for ${list.size} item${if (list.size == 1) "" else "s"}")
+                _snackbarEvents.tryEmit(
+                    "Checking ${list.size} item${if (list.size == 1) "" else "s"} across all linked stores"
+                )
             } finally {
                 _isCheckingAll.value = false
             }
@@ -299,7 +379,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         appSettings.updatePollingIntervalMinutes(minutes)
         val wifiOnly = appSettings.settings.value.wifiOnly
         WorkScheduler.schedulePeriodicChecks(app, minutes, wifiOnly)
-        _snackbarEvents.tryEmit("Background polling set to every ${minutes} min")
+        _snackbarEvents.tryEmit("Background polling set to every $minutes min")
     }
 
     fun updateWifiOnly(wifiOnly: Boolean) {

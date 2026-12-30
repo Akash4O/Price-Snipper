@@ -1,10 +1,11 @@
 package com.pricesniper.app.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -17,14 +18,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AddLink
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.ShoppingCartCheckout
@@ -33,6 +37,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -61,7 +67,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.pricesniper.app.data.local.ProductListingEntity
+import com.pricesniper.app.data.local.StoreListingEntity
 import com.pricesniper.app.data.local.TrackedProductEntity
 import com.pricesniper.app.data.model.Store
 import com.pricesniper.app.data.prefs.SniperSettings
@@ -73,11 +79,10 @@ import com.pricesniper.app.ui.components.formatRelativeTime
 import com.pricesniper.app.ui.components.formatRupees
 import com.pricesniper.app.ui.theme.SniperColors
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WatchlistScreen(
     products: List<TrackedProductEntity>,
-    listings: List<ProductListingEntity>,
+    listings: List<StoreListingEntity>,
     checkingIds: Set<Long>,
     isCheckingAll: Boolean,
     todaySpend: Double,
@@ -88,14 +93,17 @@ fun WatchlistScreen(
     onRearm: (TrackedProductEntity) -> Unit,
     onUpdateProduct: (TrackedProductEntity) -> Unit,
     onDeleteProduct: (TrackedProductEntity) -> Unit,
-    onAddListing: (Long, String) -> Unit,
-    onDeleteListing: (Long) -> Unit,
+    onUpsertListing: (Long, Store, String) -> Unit,
+    onDeleteListing: (Long, Long) -> Unit,
     onNavigateToSearch: () -> Unit
 ) {
     val context = LocalContext.current
     var editingProduct by remember { mutableStateOf<TrackedProductEntity?>(null) }
 
-    val dealsFound = products.count { it.currentPrice > 0.0 && it.currentPrice <= it.targetPrice && it.inStock }
+    val dealsFound = products.count { product ->
+        val pListings = listings.filter { it.productId == product.id }
+        pListings.any { it.currentPrice > 0.0 && it.currentPrice <= product.targetPrice && it.inStock }
+    }
     val armedCount = products.count { it.autoCodEnabled && !it.orderAttempted }
     val spendRatio = if (settings.maxDailySpendCap > 0) {
         (todaySpend / settings.maxDailySpendCap).toFloat().coerceIn(0f, 1f)
@@ -135,13 +143,9 @@ fun WatchlistScreen(
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                 ) {
                     if (isCheckingAll) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = Color.White
-                        )
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
                     } else {
-                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.Refresh, null, modifier = Modifier.size(16.dp))
                     }
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Check All", fontWeight = FontWeight.SemiBold)
@@ -149,9 +153,9 @@ fun WatchlistScreen(
             }
         }
 
-        // Daily Spend Cap & Quick Stats HUD
+        // Stats + Daily Spend Cap HUD
         item {
-            SniperCard(containerColor = SniperColors.Surface) {
+            SniperCard {
                 Column(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -160,38 +164,18 @@ fun WatchlistScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        MetricTile(
-                            label = "TRACKED",
-                            value = "${products.size}",
-                            accent = SniperColors.ElectricBlue,
-                            modifier = Modifier.weight(1f)
-                        )
-                        MetricTile(
-                            label = "DEALS HIT",
-                            value = "$dealsFound",
-                            accent = SniperColors.Emerald,
-                            modifier = Modifier.weight(1f)
-                        )
-                        MetricTile(
-                            label = "AUTO-COD",
-                            value = "$armedCount",
-                            accent = SniperColors.Amber,
-                            modifier = Modifier.weight(1f)
-                        )
+                        MetricTile("TRACKED", "${products.size}", SniperColors.ElectricBlue, Modifier.weight(1f))
+                        MetricTile("DEALS HIT", "$dealsFound", SniperColors.Emerald, Modifier.weight(1f))
+                        MetricTile("AUTO-COD", "$armedCount", SniperColors.Amber, Modifier.weight(1f))
                     }
-
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
+                            Text("Daily Spend Cap", style = MaterialTheme.typography.labelMedium, color = SniperColors.TextSecondary)
                             Text(
-                                text = "Daily Spend Cap",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = SniperColors.TextSecondary
-                            )
-                            Text(
-                                text = "${formatRupees(todaySpend)} / ${formatRupees(settings.maxDailySpendCap)}",
+                                "${formatRupees(todaySpend)} / ${formatRupees(settings.maxDailySpendCap)}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (spendRatio >= 0.9f) SniperColors.Crimson else SniperColors.TextPrimary,
                                 fontWeight = FontWeight.Bold
@@ -217,10 +201,7 @@ fun WatchlistScreen(
 
         if (products.isEmpty()) {
             item {
-                SniperCard(
-                    modifier = Modifier.padding(top = 8.dp),
-                    borderColor = SniperColors.Border
-                ) {
+                SniperCard(modifier = Modifier.padding(top = 8.dp)) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -228,19 +209,10 @@ fun WatchlistScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            Icons.Default.TrackChanges,
-                            contentDescription = null,
-                            tint = SniperColors.ElectricBlue,
-                            modifier = Modifier.size(44.dp)
-                        )
+                        Icon(Icons.Default.TrackChanges, null, tint = SniperColors.ElectricBlue, modifier = Modifier.size(44.dp))
+                        Text("No products tracked yet", style = MaterialTheme.typography.titleMedium, color = SniperColors.TextPrimary)
                         Text(
-                            text = "No products tracked yet",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = SniperColors.TextPrimary
-                        )
-                        Text(
-                            text = "Search Amazon.in, Flipkart, Croma, Reliance Digital, or Myntra — or paste a direct product URL to start sniping prices.",
+                            "Search once in the Search tab to track a product across Amazon.in, Flipkart, Croma, Reliance Digital, and Myntra under one card.",
                             style = MaterialTheme.typography.bodySmall,
                             color = SniperColors.TextSecondary
                         )
@@ -250,41 +222,43 @@ fun WatchlistScreen(
                             colors = ButtonDefaults.buttonColors(containerColor = SniperColors.ElectricBlue),
                             shape = RoundedCornerShape(10.dp)
                         ) {
-                            Text("Search & Add Product")
+                            Text("Search All 5 Stores")
                         }
                     }
                 }
             }
         } else {
             items(products, key = { it.id }) { product ->
-                val productListings = listings.filter { it.productId == product.id }
-                WatchlistItemCard(
+                val productListings = listings
+                    .filter { it.productId == product.id }
+                    .sortedBy { if (it.currentPrice > 0.0 && it.inStock) it.currentPrice else Double.MAX_VALUE }
+                UnifiedWatchlistCard(
                     product = product,
-                    extraStoreCount = productListings.size,
+                    storeListings = productListings,
                     isChecking = checkingIds.contains(product.id),
                     onCheckNow = { onCheckNow(product) },
                     onToggleAutoCod = { onToggleAutoCod(product, it) },
                     onRearm = { onRearm(product) },
                     onEdit = { editingProduct = product },
-                    onOpenWebView = {
+                    onOpenListing = { listing ->
                         context.startActivity(
                             WebViewActivity.createBrowseIntent(
                                 context = context,
-                                url = product.url,
-                                title = product.title,
-                                storeId = product.bestStoreId
+                                url = listing.productUrl,
+                                title = listing.matchedTitle.ifBlank { product.displayName },
+                                storeId = listing.storeName
                             )
                         )
                     },
-                    onLaunchCheckout = {
+                    onCheckoutWinner = { listing ->
                         context.startActivity(
                             WebViewActivity.createAutoCodIntent(
                                 context = context,
                                 productId = product.id,
-                                productTitle = product.title,
-                                productUrl = product.url,
-                                store = Store.fromId(product.bestStoreId),
-                                currentPrice = product.currentPrice,
+                                productTitle = product.displayName,
+                                productUrl = listing.productUrl,
+                                store = Store.fromName(listing.storeName),
+                                currentPrice = listing.currentPrice,
                                 targetPrice = product.targetPrice,
                                 quantity = product.quantity
                             )
@@ -299,7 +273,7 @@ fun WatchlistScreen(
 
     editingProduct?.let { product ->
         val productListings = listings.filter { it.productId == product.id }
-        EditProductSheet(
+        EditUnifiedProductSheet(
             product = product,
             listings = productListings,
             onDismiss = { editingProduct = null },
@@ -311,8 +285,8 @@ fun WatchlistScreen(
                 onDeleteProduct(product)
                 editingProduct = null
             },
-            onAddListing = { url -> onAddListing(product.id, url) },
-            onDeleteListing = onDeleteListing
+            onUpsertListing = { store, url -> onUpsertListing(product.id, store, url) },
+            onDeleteListing = { listingId -> onDeleteListing(product.id, listingId) }
         )
     }
 }
@@ -330,39 +304,48 @@ private fun MetricTile(
             .background(SniperColors.Background)
             .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = SniperColors.TextMuted
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.titleMedium,
-            color = accent,
-            fontWeight = FontWeight.Bold
-        )
+        Text(label, style = MaterialTheme.typography.labelSmall, color = SniperColors.TextMuted)
+        Text(value, style = MaterialTheme.typography.titleMedium, color = accent, fontWeight = FontWeight.Bold)
     }
 }
 
 @Composable
-private fun WatchlistItemCard(
+private fun UnifiedWatchlistCard(
     product: TrackedProductEntity,
-    extraStoreCount: Int,
+    storeListings: List<StoreListingEntity>,
     isChecking: Boolean,
     onCheckNow: () -> Unit,
     onToggleAutoCod: (Boolean) -> Unit,
     onRearm: () -> Unit,
     onEdit: () -> Unit,
-    onOpenWebView: () -> Unit,
-    onLaunchCheckout: () -> Unit
+    onOpenListing: (StoreListingEntity) -> Unit,
+    onCheckoutWinner: (StoreListingEntity) -> Unit
 ) {
-    val bestStore = Store.fromId(product.bestStoreId)
-    val isDeal = product.currentPrice > 0.0 && product.currentPrice <= product.targetPrice && product.inStock
-    val isOutOfStock = !product.inStock && product.lastCheckedAt > 0L
+    var expanded by remember { mutableStateOf(false) }
+
+    val bestListing = storeListings
+        .filter { it.currentPrice > 0.0 && it.inStock }
+        .minByOrNull { it.currentPrice }
+        ?: storeListings.firstOrNull { it.currentPrice > 0.0 }
+        ?: storeListings.firstOrNull()
+
+    val bestStore = if (product.bestStore.isNotBlank()) {
+        Store.fromName(product.bestStore)
+    } else {
+        bestListing?.let { Store.fromName(it.storeName) } ?: Store.AMAZON_IN
+    }
+
+    val lowestPrice = bestListing?.currentPrice ?: product.lowestCurrentPrice
+    val isDeal = bestListing != null &&
+        bestListing.inStock &&
+        bestListing.currentPrice > 0.0 &&
+        bestListing.currentPrice <= product.targetPrice
+    val allOutOfStock = storeListings.isNotEmpty() &&
+        storeListings.all { !it.inStock && it.lastCheckedAt > 0L }
 
     val borderColor = when {
         isDeal -> SniperColors.Emerald.copy(alpha = 0.7f)
-        isOutOfStock -> SniperColors.Crimson.copy(alpha = 0.55f)
+        allOutOfStock -> SniperColors.Crimson.copy(alpha = 0.55f)
         else -> SniperColors.Border
     }
 
@@ -377,48 +360,34 @@ private fun WatchlistItemCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     StoreBadge(store = bestStore)
-                    if (extraStoreCount > 0) {
-                        StatusPill(
-                            text = "+$extraStoreCount store${if (extraStoreCount == 1) "" else "s"}",
-                            color = SniperColors.TextSecondary,
-                            backgroundColor = SniperColors.SurfaceElevated
-                        )
-                    }
+                    StatusPill(
+                        text = "${storeListings.size} STORE${if (storeListings.size == 1) "" else "S"}",
+                        color = SniperColors.TextSecondary,
+                        backgroundColor = SniperColors.SurfaceElevated
+                    )
                     when {
                         isDeal -> StatusPill("DEAL HIT", SniperColors.Emerald, SniperColors.EmeraldContainer)
-                        isOutOfStock -> StatusPill("OUT OF STOCK", SniperColors.Crimson, SniperColors.CrimsonContainer)
+                        allOutOfStock -> StatusPill("ALL OOS", SniperColors.Crimson, SniperColors.CrimsonContainer)
                         product.orderAttempted -> StatusPill("TRIGGERED", SniperColors.Amber, SniperColors.AmberContainer)
                     }
                 }
-                IconButton(
-                    onClick = onEdit,
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(
-                        Icons.Default.Edit,
-                        contentDescription = "Edit product",
-                        tint = SniperColors.TextSecondary,
-                        modifier = Modifier.size(18.dp)
-                    )
+                IconButton(onClick = onEdit, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Default.Edit, "Edit", tint = SniperColors.TextSecondary, modifier = Modifier.size(18.dp))
                 }
             }
 
-            // Title
+            // Product display name
             Text(
-                text = product.title,
+                text = product.displayName,
                 style = MaterialTheme.typography.titleMedium,
                 color = SniperColors.TextPrimary,
                 maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.clickable { onOpenWebView() }
+                overflow = TextOverflow.Ellipsis
             )
 
-            // Price Row
+            // Lowest Price + Best Store vs Target
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -429,28 +398,26 @@ private fun WatchlistItemCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column {
+                    Text("LOWEST PRICE", style = MaterialTheme.typography.labelSmall, color = SniperColors.TextMuted)
                     Text(
-                        text = "LOWEST LIVE",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = SniperColors.TextMuted
-                    )
-                    Text(
-                        text = formatRupees(product.currentPrice),
+                        text = formatRupees(lowestPrice),
                         style = MaterialTheme.typography.headlineSmall,
                         color = when {
                             isDeal -> SniperColors.Emerald
-                            isOutOfStock -> SniperColors.Crimson
+                            allOutOfStock -> SniperColors.Crimson
                             else -> SniperColors.TextPrimary
                         },
                         fontWeight = FontWeight.Bold
                     )
+                    Text(
+                        text = if (lowestPrice > 0.0) "on ${bestStore.displayName}" else "Awaiting first check",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(bestStore.brandColorHex),
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
                 Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        text = "TARGET · QTY ${product.quantity}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = SniperColors.TextMuted
-                    )
+                    Text("TARGET · QTY ${product.quantity}", style = MaterialTheme.typography.labelSmall, color = SniperColors.TextMuted)
                     Text(
                         text = formatRupees(product.targetPrice),
                         style = MaterialTheme.typography.titleMedium,
@@ -467,42 +434,130 @@ private fun WatchlistItemCard(
                 }
             }
 
-            // Meta info + Auto-COD Toggle
+            // Side-by-side store summary strip (expandable)
+            if (storeListings.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(SniperColors.SurfaceElevated.copy(alpha = 0.6f))
+                        .clickable { expanded = !expanded }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val summaryLine = storeListings.joinToString("  |  ") { listing ->
+                            val st = Store.fromName(listing.storeName)
+                            val priceTxt = when {
+                                listing.currentPrice <= 0.0 -> "—"
+                                !listing.inStock -> "OOS"
+                                else -> formatRupees(listing.currentPrice)
+                            }
+                            "${st.displayName}: $priceTxt"
+                        }
+                        Text(
+                            text = summaryLine,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SniperColors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = "Expand store prices",
+                            tint = SniperColors.TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    AnimatedVisibility(visible = expanded) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            storeListings.forEach { listing ->
+                                val st = Store.fromName(listing.storeName)
+                                val isBest = bestListing?.id == listing.id && listing.currentPrice > 0.0
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(SniperColors.Background)
+                                        .clickable { onOpenListing(listing) }
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        StoreBadge(st)
+                                        Text(
+                                            text = listing.matchedTitle.ifBlank { st.displayName },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = SniperColors.TextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = when {
+                                                listing.currentPrice <= 0.0 -> "Pending"
+                                                !listing.inStock -> "OOS"
+                                                else -> formatRupees(listing.currentPrice)
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = when {
+                                                !listing.inStock -> SniperColors.Crimson
+                                                isBest && listing.currentPrice <= product.targetPrice -> SniperColors.Emerald
+                                                isBest -> SniperColors.ElectricBlue
+                                                else -> SniperColors.TextPrimary
+                                            },
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.OpenInNew,
+                                            contentDescription = "Open store page",
+                                            tint = SniperColors.TextMuted,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Meta + Auto-COD Toggle
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Checked ${formatRelativeTime(product.lastCheckedAt)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SniperColors.TextMuted
-                    )
-                    if (product.sellerName.isNotBlank()) {
-                        Text(
-                            text = "Seller: ${product.sellerName}" +
-                                if (product.sellerRating > 0f) " (${product.sellerRating}★)" else "",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SniperColors.TextSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                Text(
+                    text = "Checked ${formatRelativeTime(product.lastCheckedAt)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SniperColors.TextMuted
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             Icons.Default.Bolt,
-                            contentDescription = null,
+                            null,
                             tint = if (product.autoCodEnabled) SniperColors.Emerald else SniperColors.TextMuted,
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "Auto-COD",
+                            "Auto-COD",
                             style = MaterialTheme.typography.labelMedium,
                             color = if (product.autoCodEnabled) SniperColors.Emerald else SniperColors.TextSecondary
                         )
@@ -520,7 +575,7 @@ private fun WatchlistItemCard(
                 }
             }
 
-            // Action Buttons
+            // Actions
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -534,11 +589,7 @@ private fun WatchlistItemCard(
                     contentPadding = PaddingValues(vertical = 8.dp)
                 ) {
                     if (isChecking) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(15.dp),
-                            strokeWidth = 2.dp,
-                            color = Color.White
-                        )
+                        CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White)
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Checking...")
                     } else {
@@ -559,30 +610,25 @@ private fun WatchlistItemCard(
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("Re-arm", color = SniperColors.Amber)
                     }
-                } else if (isDeal) {
+                } else if (isDeal && bestListing != null) {
                     OutlinedButton(
-                        onClick = onLaunchCheckout,
+                        onClick = { onCheckoutWinner(bestListing) },
                         border = BorderStroke(1.dp, SniperColors.Emerald.copy(alpha = 0.7f)),
                         shape = RoundedCornerShape(9.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                     ) {
-                        Icon(
-                            Icons.Default.ShoppingCartCheckout,
-                            null,
-                            modifier = Modifier.size(15.dp),
-                            tint = SniperColors.Emerald
-                        )
+                        Icon(Icons.Default.ShoppingCartCheckout, null, modifier = Modifier.size(15.dp), tint = SniperColors.Emerald)
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("COD Now", color = SniperColors.Emerald)
+                        Text("COD Best", color = SniperColors.Emerald)
                     }
-                } else {
+                } else if (bestListing != null) {
                     OutlinedButton(
-                        onClick = onOpenWebView,
+                        onClick = { onOpenListing(bestListing) },
                         border = BorderStroke(1.dp, SniperColors.Border),
                         shape = RoundedCornerShape(9.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                     ) {
-                        Icon(Icons.Default.OpenInNew, null, modifier = Modifier.size(15.dp), tint = SniperColors.TextSecondary)
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, null, modifier = Modifier.size(15.dp), tint = SniperColors.TextSecondary)
                     }
                 }
             }
@@ -592,22 +638,23 @@ private fun WatchlistItemCard(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun EditProductSheet(
+private fun EditUnifiedProductSheet(
     product: TrackedProductEntity,
-    listings: List<ProductListingEntity>,
+    listings: List<StoreListingEntity>,
     onDismiss: () -> Unit,
     onSave: (TrackedProductEntity) -> Unit,
     onDelete: () -> Unit,
-    onAddListing: (String) -> Unit,
+    onUpsertListing: (Store, String) -> Unit,
     onDeleteListing: (Long) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var title by remember { mutableStateOf(product.title) }
+    var displayName by remember { mutableStateOf(product.displayName) }
     var targetText by remember { mutableStateOf(product.targetPrice.toInt().toString()) }
     var qty by remember { mutableIntStateOf(product.quantity) }
     var autoCod by remember { mutableStateOf(product.autoCodEnabled) }
     var onlyInStock by remember { mutableStateOf(product.onlyInStock) }
-    var altUrl by remember { mutableStateOf("") }
+    var selectedAddStore by remember { mutableStateOf(Store.AMAZON_IN) }
+    var newUrl by remember { mutableStateOf("") }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -619,26 +666,17 @@ private fun EditProductSheet(
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = "Edit Tracked Item",
-                style = MaterialTheme.typography.titleMedium,
-                color = SniperColors.TextPrimary
-            )
+            Text("Edit Tracked Product", style = MaterialTheme.typography.titleMedium, color = SniperColors.TextPrimary)
 
             OutlinedTextField(
-                value = title,
-                onValueChange = { title = it },
-                label = { Text("Product Title") },
+                value = displayName,
+                onValueChange = { displayName = it },
+                label = { Text("Product Name") },
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = SniperColors.ElectricBlue,
-                    unfocusedBorderColor = SniperColors.Border
-                )
+                modifier = Modifier.fillMaxWidth()
             )
-
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = targetText,
@@ -646,29 +684,17 @@ private fun EditProductSheet(
                     label = { Text("Target Price (₹)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
-                    modifier = Modifier.weight(1f),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = SniperColors.ElectricBlue,
-                        unfocusedBorderColor = SniperColors.Border
-                    )
+                    modifier = Modifier.weight(1f)
                 )
                 OutlinedTextField(
                     value = qty.toString(),
-                    onValueChange = {
-                        val parsed = it.toIntOrNull()
-                        if (parsed != null) qty = parsed.coerceIn(1, 10)
-                    },
-                    label = { Text("Qty (1-10)") },
+                    onValueChange = { it.toIntOrNull()?.let { n -> qty = n.coerceIn(1, 10) } },
+                    label = { Text("Qty") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
-                    modifier = Modifier.width(100.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = SniperColors.ElectricBlue,
-                        unfocusedBorderColor = SniperColors.Border
-                    )
+                    modifier = Modifier.width(84.dp)
                 )
             }
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -677,7 +703,6 @@ private fun EditProductSheet(
                 Text("Enable Auto-COD", color = SniperColors.TextPrimary)
                 Switch(checked = autoCod, onCheckedChange = { autoCod = it })
             }
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -687,12 +712,7 @@ private fun EditProductSheet(
                 Switch(checked = onlyInStock, onCheckedChange = { onlyInStock = it })
             }
 
-            // Cross-store comparison links
-            Text(
-                text = "Compare Additional Stores",
-                style = MaterialTheme.typography.labelMedium,
-                color = SniperColors.TextSecondary
-            )
+            Text("Linked Store Listings (${listings.size})", style = MaterialTheme.typography.labelMedium, color = SniperColors.TextSecondary)
             listings.forEach { listing ->
                 Row(
                     modifier = Modifier
@@ -708,9 +728,9 @@ private fun EditProductSheet(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        StoreBadge(Store.fromId(listing.storeId))
+                        StoreBadge(Store.fromName(listing.storeName))
                         Text(
-                            text = if (listing.lastPrice > 0) formatRupees(listing.lastPrice) else "Pending check",
+                            text = if (listing.currentPrice > 0) formatRupees(listing.currentPrice) else "Pending",
                             style = MaterialTheme.typography.bodySmall,
                             color = SniperColors.TextPrimary
                         )
@@ -720,31 +740,51 @@ private fun EditProductSheet(
                     }
                 }
             }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Store.entries.forEach { store ->
+                    FilterChip(
+                        selected = selectedAddStore == store,
+                        onClick = { selectedAddStore = store },
+                        label = { Text(store.shortBadge, style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = Color(store.brandColorHex).copy(alpha = 0.25f),
+                            selectedLabelColor = Color(store.brandColorHex),
+                            containerColor = SniperColors.Background,
+                            labelColor = SniperColors.TextSecondary
+                        )
+                    )
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedTextField(
-                    value = altUrl,
-                    onValueChange = { altUrl = it },
-                    placeholder = { Text("Paste another store URL") },
+                    value = newUrl,
+                    onValueChange = {
+                        newUrl = it
+                        Store.detectFromUrl(it)?.let { detected -> selectedAddStore = detected }
+                    },
+                    placeholder = { Text("Add / replace store URL") },
                     singleLine = true,
-                    modifier = Modifier.weight(1f),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = SniperColors.ElectricBlue,
-                        unfocusedBorderColor = SniperColors.Border
-                    )
+                    modifier = Modifier.weight(1f)
                 )
                 IconButton(
                     onClick = {
-                        if (altUrl.isNotBlank()) {
-                            onAddListing(altUrl)
-                            altUrl = ""
+                        if (newUrl.trim().startsWith("http")) {
+                            onUpsertListing(selectedAddStore, newUrl.trim())
+                            newUrl = ""
                         }
                     }
                 ) {
-                    Icon(Icons.Default.AddLink, "Add store link", tint = SniperColors.ElectricBlue)
+                    Icon(Icons.Default.AddLink, "Save store link", tint = SniperColors.ElectricBlue)
                 }
             }
 
@@ -758,15 +798,13 @@ private fun EditProductSheet(
                     Text("Delete", color = SniperColors.Crimson)
                 }
                 Spacer(modifier = Modifier.weight(1f))
-                OutlinedButton(onClick = onDismiss, shape = RoundedCornerShape(10.dp)) {
-                    Text("Cancel")
-                }
+                OutlinedButton(onClick = onDismiss) { Text("Cancel") }
                 Button(
                     onClick = {
                         val target = targetText.toDoubleOrNull() ?: product.targetPrice
                         onSave(
                             product.copy(
-                                title = title.ifBlank { product.title },
+                                displayName = displayName.ifBlank { product.displayName },
                                 targetPrice = target,
                                 quantity = qty,
                                 autoCodEnabled = autoCod,
@@ -774,8 +812,7 @@ private fun EditProductSheet(
                             )
                         )
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = SniperColors.ElectricBlue),
-                    shape = RoundedCornerShape(10.dp)
+                    colors = ButtonDefaults.buttonColors(containerColor = SniperColors.ElectricBlue)
                 ) {
                     Text("Save")
                 }

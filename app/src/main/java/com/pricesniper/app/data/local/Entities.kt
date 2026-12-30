@@ -8,20 +8,16 @@ import androidx.room.PrimaryKey
 @Entity(tableName = "tracked_products")
 data class TrackedProductEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
-    val title: String,
-    val url: String,
-    val storeId: String,
-    val currentPrice: Double = 0.0,
+    val displayName: String,
+    val searchQuery: String = "",
     val targetPrice: Double,
-    val lowestPriceFound: Double = 0.0,
-    val bestStoreId: String = storeId,
     val quantity: Int = 1,
     val autoCodEnabled: Boolean = false,
     val onlyInStock: Boolean = true,
     val minSellerRating: Float = 0.0f,
-    val sellerName: String = "",
-    val sellerRating: Float = 0.0f,
-    val inStock: Boolean = true,
+    val lowestCurrentPrice: Double = 0.0,
+    val bestStore: String = "",
+    val lowestPriceFound: Double = 0.0,
     val orderAttempted: Boolean = false,
     val isActive: Boolean = true,
     val lastCheckedAt: Long = 0L,
@@ -29,7 +25,7 @@ data class TrackedProductEntity(
 )
 
 @Entity(
-    tableName = "product_listings",
+    tableName = "store_listings",
     foreignKeys = [
         ForeignKey(
             entity = TrackedProductEntity::class,
@@ -38,16 +34,19 @@ data class TrackedProductEntity(
             onDelete = ForeignKey.CASCADE
         )
     ],
-    indices = [Index("productId")]
+    indices = [Index("productId"), Index(value = ["productId", "storeName"])]
 )
-data class ProductListingEntity(
+data class StoreListingEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val productId: Long,
-    val storeId: String,
-    val url: String,
-    val lastPrice: Double = 0.0,
+    /** Store enum name: AMAZON_IN, FLIPKART, CROMA, RELIANCE_DIGITAL, MYNTRA */
+    val storeName: String,
+    val matchedTitle: String = "",
+    val productUrl: String,
+    val currentPrice: Double = 0.0,
     val inStock: Boolean = true,
     val sellerName: String = "",
+    val sellerRating: Float = 0.0f,
     val lastCheckedAt: Long = 0L
 )
 
@@ -59,14 +58,21 @@ data class ProductListingEntity(
             parentColumns = ["id"],
             childColumns = ["productId"],
             onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = StoreListingEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["storeListingId"],
+            onDelete = ForeignKey.CASCADE
         )
     ],
-    indices = [Index("productId"), Index("checkedAt")]
+    indices = [Index("productId"), Index("storeListingId"), Index("checkedAt")]
 )
 data class PriceHistoryEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val productId: Long,
-    val storeId: String,
+    val storeListingId: Long,
+    val storeName: String,
     val price: Double,
     val inStock: Boolean,
     val sellerName: String = "",
@@ -81,7 +87,7 @@ data class OrderAttemptEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val productId: Long,
     val productTitle: String,
-    val storeId: String,
+    val storeName: String,
     val status: String,
     val priceAtAttempt: Double,
     val quantity: Int,

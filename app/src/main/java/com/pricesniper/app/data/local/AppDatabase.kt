@@ -8,16 +8,16 @@ import androidx.room.RoomDatabase
 @Database(
     entities = [
         TrackedProductEntity::class,
-        ProductListingEntity::class,
+        StoreListingEntity::class,
         PriceHistoryEntity::class,
         OrderAttemptEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun trackedProductDao(): TrackedProductDao
-    abstract fun productListingDao(): ProductListingDao
+    abstract fun storeListingDao(): StoreListingDao
     abstract fun priceHistoryDao(): PriceHistoryDao
     abstract fun orderAttemptDao(): OrderAttemptDao
 

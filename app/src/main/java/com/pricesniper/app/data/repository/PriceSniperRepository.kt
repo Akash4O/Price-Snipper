@@ -3,7 +3,7 @@ package com.pricesniper.app.data.repository
 import com.pricesniper.app.data.local.AppDatabase
 import com.pricesniper.app.data.local.OrderAttemptEntity
 import com.pricesniper.app.data.local.PriceHistoryEntity
-import com.pricesniper.app.data.local.ProductListingEntity
+import com.pricesniper.app.data.local.StoreListingEntity
 import com.pricesniper.app.data.local.TrackedProductEntity
 import com.pricesniper.app.data.model.OrderStatus
 import com.pricesniper.app.data.model.Store
@@ -11,15 +11,20 @@ import com.pricesniper.app.engine.scraper.ScrapeResult
 import kotlinx.coroutines.flow.Flow
 import java.util.Calendar
 
+data class StoreMatchDraft(
+    val store: Store,
+    val matchedTitle: String,
+    val productUrl: String,
+    val currentPrice: Double = 0.0,
+    val inStock: Boolean = true
+)
+
 class PriceSniperRepository(private val db: AppDatabase) {
 
     val trackedProducts: Flow<List<TrackedProductEntity>> = db.trackedProductDao().observeAll()
-    val allListings: Flow<List<ProductListingEntity>> = db.productListingDao().observeAll()
+    val allListings: Flow<List<StoreListingEntity>> = db.storeListingDao().observeAll()
     val orderAttempts: Flow<List<OrderAttemptEntity>> = db.orderAttemptDao().observeAll()
     val recentPriceHistory: Flow<List<PriceHistoryEntity>> = db.priceHistoryDao().observeRecentAll()
-
-    fun observePriceHistory(productId: Long): Flow<List<PriceHistoryEntity>> =
-        db.priceHistoryDao().observeForProduct(productId)
 
     fun observeTodaySpend(): Flow<Double> =
         db.orderAttemptDao().observeSpendSince(startOfTodayMillis())
@@ -33,64 +38,73 @@ class PriceSniperRepository(private val db: AppDatabase) {
     suspend fun getProductById(id: Long): TrackedProductEntity? =
         db.trackedProductDao().getById(id)
 
-    suspend fun getListingsForProduct(productId: Long): List<ProductListingEntity> =
-        db.productListingDao().getForProduct(productId)
+    suspend fun getListingsForProduct(productId: Long): List<StoreListingEntity> =
+        db.storeListingDao().getForProduct(productId)
 
-    suspend fun addProduct(
-        title: String,
-        url: String,
-        store: Store,
+    /**
+     * Inserts a unified parent TrackedProductEntity linked to 1 or more StoreListingEntity rows.
+     */
+    suspend fun addUnifiedProduct(
+        displayName: String,
+        searchQuery: String,
         targetPrice: Double,
         quantity: Int,
         autoCodEnabled: Boolean,
         onlyInStock: Boolean,
         minSellerRating: Float,
-        initialPrice: Double = 0.0,
-        extraStoreUrls: List<Pair<Store, String>> = emptyList()
+        listings: List<StoreMatchDraft>
     ): Long {
-        val cleanTitle = title.ifBlank { "${store.displayName} Product" }.trim()
-        val id = db.trackedProductDao().insert(
+        val validListings = listings.filter { it.productUrl.isNotBlank() }
+        val cheapest = validListings
+            .filter { it.currentPrice > 0.0 && it.inStock }
+            .minByOrNull { it.currentPrice }
+        val now = System.currentTimeMillis()
+
+        val productId = db.trackedProductDao().insert(
             TrackedProductEntity(
-                title = cleanTitle,
-                url = url.trim(),
-                storeId = store.id,
-                currentPrice = initialPrice,
+                displayName = displayName.trim().ifBlank { searchQuery.trim().ifBlank { "Tracked Product" } },
+                searchQuery = searchQuery.trim(),
                 targetPrice = targetPrice,
-                lowestPriceFound = if (initialPrice > 0) initialPrice else 0.0,
-                bestStoreId = store.id,
                 quantity = quantity.coerceIn(1, 10),
                 autoCodEnabled = autoCodEnabled,
                 onlyInStock = onlyInStock,
                 minSellerRating = minSellerRating.coerceIn(0f, 5f),
-                inStock = true,
+                lowestCurrentPrice = cheapest?.currentPrice ?: 0.0,
+                bestStore = cheapest?.store?.name ?: validListings.firstOrNull()?.store?.name.orEmpty(),
+                lowestPriceFound = cheapest?.currentPrice ?: 0.0,
                 orderAttempted = false,
                 isActive = true,
-                lastCheckedAt = if (initialPrice > 0) System.currentTimeMillis() else 0L
+                lastCheckedAt = if (cheapest != null) now else 0L,
+                createdAt = now
             )
         )
-        if (initialPrice > 0) {
-            db.priceHistoryDao().insert(
-                PriceHistoryEntity(
-                    productId = id,
-                    storeId = store.id,
-                    price = initialPrice,
-                    inStock = true,
-                    checkedAt = System.currentTimeMillis()
+
+        for (draft in validListings) {
+            val listingId = db.storeListingDao().insert(
+                StoreListingEntity(
+                    productId = productId,
+                    storeName = draft.store.name,
+                    matchedTitle = draft.matchedTitle.ifBlank { displayName }.take(140),
+                    productUrl = draft.productUrl.trim(),
+                    currentPrice = draft.currentPrice,
+                    inStock = draft.inStock,
+                    lastCheckedAt = if (draft.currentPrice > 0.0) now else 0L
                 )
             )
-        }
-        extraStoreUrls.forEach { (altStore, altUrl) ->
-            if (altUrl.isNotBlank()) {
-                db.productListingDao().insert(
-                    ProductListingEntity(
-                        productId = id,
-                        storeId = altStore.id,
-                        url = altUrl.trim()
+            if (draft.currentPrice > 0.0) {
+                db.priceHistoryDao().insert(
+                    PriceHistoryEntity(
+                        productId = productId,
+                        storeListingId = listingId,
+                        storeName = draft.store.name,
+                        price = draft.currentPrice,
+                        inStock = draft.inStock,
+                        checkedAt = now
                     )
                 )
             }
         }
-        return id
+        return productId
     }
 
     suspend fun updateProduct(product: TrackedProductEntity) {
@@ -117,32 +131,48 @@ class PriceSniperRepository(private val db: AppDatabase) {
         db.trackedProductDao().markOrderCompleted(productId)
     }
 
-    suspend fun addListing(productId: Long, store: Store, url: String) {
-        db.productListingDao().insert(
-            ProductListingEntity(
-                productId = productId,
-                storeId = store.id,
-                url = url.trim()
+    suspend fun upsertStoreListing(
+        productId: Long,
+        store: Store,
+        productUrl: String,
+        matchedTitle: String = ""
+    ) {
+        val existing = db.storeListingDao().getForProduct(productId)
+            .firstOrNull { it.storeName.equals(store.name, ignoreCase = true) }
+        if (existing != null) {
+            db.storeListingDao().update(
+                existing.copy(
+                    productUrl = productUrl.trim(),
+                    matchedTitle = matchedTitle.ifBlank { existing.matchedTitle }
+                )
             )
-        )
+        } else {
+            db.storeListingDao().insert(
+                StoreListingEntity(
+                    productId = productId,
+                    storeName = store.name,
+                    matchedTitle = matchedTitle.ifBlank { "${store.displayName} listing" },
+                    productUrl = productUrl.trim()
+                )
+            )
+        }
     }
 
     suspend fun deleteListing(listingId: Long) {
-        db.productListingDao().deleteById(listingId)
+        db.storeListingDao().deleteById(listingId)
     }
 
-    suspend fun recordScrapeResult(
-        product: TrackedProductEntity,
-        store: Store,
-        result: ScrapeResult,
-        listingToUpdate: ProductListingEntity? = null
-    ): TrackedProductEntity {
+    suspend fun recordListingScrapeResult(
+        listing: StoreListingEntity,
+        result: ScrapeResult
+    ): StoreListingEntity {
         val now = System.currentTimeMillis()
         if (result.success && result.currentPrice > 0.0) {
             db.priceHistoryDao().insert(
                 PriceHistoryEntity(
-                    productId = product.id,
-                    storeId = store.id,
+                    productId = listing.productId,
+                    storeListingId = listing.id,
+                    storeName = listing.storeName,
                     price = result.currentPrice,
                     inStock = result.inStock,
                     sellerName = result.sellerName,
@@ -150,56 +180,49 @@ class PriceSniperRepository(private val db: AppDatabase) {
                 )
             )
         }
+        val updated = listing.copy(
+            matchedTitle = if (
+                result.productTitle.isNotBlank() &&
+                (listing.matchedTitle.isBlank() || listing.matchedTitle.startsWith("http") || listing.matchedTitle.endsWith("listing"))
+            ) {
+                result.productTitle.take(140)
+            } else {
+                listing.matchedTitle
+            },
+            currentPrice = if (result.success && result.currentPrice > 0.0) result.currentPrice else listing.currentPrice,
+            inStock = if (result.success || !result.errorMessage.contains("Timed out", ignoreCase = true)) result.inStock else listing.inStock,
+            sellerName = result.sellerName.ifBlank { listing.sellerName },
+            sellerRating = if (result.sellerRating > 0f) result.sellerRating else listing.sellerRating,
+            lastCheckedAt = now
+        )
+        db.storeListingDao().update(updated)
+        return updated
+    }
 
-        if (listingToUpdate != null) {
-            db.productListingDao().update(
-                listingToUpdate.copy(
-                    lastPrice = if (result.currentPrice > 0.0) result.currentPrice else listingToUpdate.lastPrice,
-                    inStock = result.inStock,
-                    sellerName = result.sellerName.ifBlank { listingToUpdate.sellerName },
-                    lastCheckedAt = now
-                )
-            )
+    /**
+     * Recomputes parent product's lowestCurrentPrice, bestStore, lowestPriceFound, and lastCheckedAt
+     * from all linked StoreListingEntity rows.
+     */
+    suspend fun refreshParentSummary(productId: Long): TrackedProductEntity? {
+        val parent = db.trackedProductDao().getById(productId) ?: return null
+        val allListings = db.storeListingDao().getForProduct(productId)
+        val now = System.currentTimeMillis()
+
+        val inStockWithPrice = allListings.filter { it.inStock && it.currentPrice > 0.0 }
+        val anyWithPrice = allListings.filter { it.currentPrice > 0.0 }
+        val best = inStockWithPrice.minByOrNull { it.currentPrice }
+            ?: anyWithPrice.minByOrNull { it.currentPrice }
+
+        val lowestNow = best?.currentPrice ?: 0.0
+        val newAllTimeLow = when {
+            lowestNow > 0.0 && (parent.lowestPriceFound <= 0.0 || lowestNow < parent.lowestPriceFound) -> lowestNow
+            else -> parent.lowestPriceFound
         }
 
-        val effectivePrice = if (result.currentPrice > 0.0) result.currentPrice else product.currentPrice
-        val isNewLower = result.success && result.currentPrice > 0.0 &&
-            (product.lowestPriceFound <= 0.0 || result.currentPrice < product.lowestPriceFound)
-
-        val shouldReplaceCurrent = listingToUpdate == null ||
-            (result.success && result.currentPrice > 0.0 &&
-                (product.currentPrice <= 0.0 || result.currentPrice < product.currentPrice))
-
-        val updatedTitle = if (
-            listingToUpdate == null &&
-            result.productTitle.isNotBlank() &&
-            (product.title.startsWith("http") || product.title.endsWith("Product"))
-        ) {
-            result.productTitle.take(120)
-        } else {
-            product.title
-        }
-
-        val updated = product.copy(
-            title = updatedTitle,
-            currentPrice = if (shouldReplaceCurrent) effectivePrice else product.currentPrice,
-            lowestPriceFound = if (isNewLower) result.currentPrice else product.lowestPriceFound,
-            bestStoreId = if (isNewLower || (shouldReplaceCurrent && listingToUpdate != null)) {
-                store.id
-            } else {
-                product.bestStoreId
-            },
-            inStock = if (shouldReplaceCurrent) result.inStock else product.inStock,
-            sellerName = if (shouldReplaceCurrent && result.sellerName.isNotBlank()) {
-                result.sellerName
-            } else {
-                product.sellerName
-            },
-            sellerRating = if (shouldReplaceCurrent && result.sellerRating > 0f) {
-                result.sellerRating
-            } else {
-                product.sellerRating
-            },
+        val updated = parent.copy(
+            lowestCurrentPrice = lowestNow,
+            bestStore = best?.storeName ?: parent.bestStore,
+            lowestPriceFound = newAllTimeLow,
             lastCheckedAt = now
         )
         db.trackedProductDao().update(updated)
@@ -220,7 +243,7 @@ class PriceSniperRepository(private val db: AppDatabase) {
             OrderAttemptEntity(
                 productId = productId,
                 productTitle = productTitle,
-                storeId = store.id,
+                storeName = store.name,
                 status = status.name,
                 priceAtAttempt = priceAtAttempt,
                 quantity = quantity,

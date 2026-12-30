@@ -19,9 +19,6 @@ interface TrackedProductDao {
     @Query("SELECT * FROM tracked_products WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): TrackedProductEntity?
 
-    @Query("SELECT * FROM tracked_products WHERE id = :id LIMIT 1")
-    fun observeById(id: Long): Flow<TrackedProductEntity?>
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(product: TrackedProductEntity): Long
 
@@ -42,29 +39,35 @@ interface TrackedProductDao {
 }
 
 @Dao
-interface ProductListingDao {
-    @Query("SELECT * FROM product_listings WHERE productId = :productId")
-    suspend fun getForProduct(productId: Long): List<ProductListingEntity>
+interface StoreListingDao {
+    @Query("SELECT * FROM store_listings WHERE productId = :productId ORDER BY CASE WHEN currentPrice > 0 AND inStock = 1 THEN currentPrice ELSE 99999999 END ASC")
+    suspend fun getForProduct(productId: Long): List<StoreListingEntity>
 
-    @Query("SELECT * FROM product_listings")
-    fun observeAll(): Flow<List<ProductListingEntity>>
+    @Query("SELECT * FROM store_listings ORDER BY CASE WHEN currentPrice > 0 AND inStock = 1 THEN currentPrice ELSE 99999999 END ASC")
+    fun observeAll(): Flow<List<StoreListingEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insert(listing: ProductListingEntity): Long
+    suspend fun insert(listing: StoreListingEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(listings: List<StoreListingEntity>)
 
     @Update
-    suspend fun update(listing: ProductListingEntity)
+    suspend fun update(listing: StoreListingEntity)
 
-    @Query("DELETE FROM product_listings WHERE id = :id")
+    @Query("DELETE FROM store_listings WHERE id = :id")
     suspend fun deleteById(id: Long)
 }
 
 @Dao
 interface PriceHistoryDao {
-    @Query("SELECT * FROM price_history WHERE productId = :productId ORDER BY checkedAt DESC LIMIT 120")
+    @Query("SELECT * FROM price_history WHERE productId = :productId ORDER BY checkedAt DESC LIMIT 200")
     fun observeForProduct(productId: Long): Flow<List<PriceHistoryEntity>>
 
-    @Query("SELECT * FROM price_history ORDER BY checkedAt DESC LIMIT 250")
+    @Query("SELECT * FROM price_history WHERE storeListingId = :storeListingId ORDER BY checkedAt DESC LIMIT 120")
+    fun observeForListing(storeListingId: Long): Flow<List<PriceHistoryEntity>>
+
+    @Query("SELECT * FROM price_history ORDER BY checkedAt DESC LIMIT 400")
     fun observeRecentAll(): Flow<List<PriceHistoryEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

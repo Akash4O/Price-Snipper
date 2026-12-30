@@ -24,7 +24,7 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.ShowChart
+import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -166,7 +166,7 @@ fun ActivityAndOrdersScreen(
             if (products.isEmpty()) {
                 item {
                     EmptyActivityCard(
-                        icon = Icons.Default.ShowChart,
+                        icon = Icons.AutoMirrored.Filled.ShowChart,
                         title = "No price history yet",
                         subtitle = "Track products and run price checks to plot sparklines here."
                     )
@@ -211,7 +211,7 @@ fun ActivityAndOrdersScreen(
 private fun AttemptLogCard(attempt: OrderAttemptEntity) {
     val status = OrderStatus.fromName(attempt.status)
     val (fg, bg) = statusColors(status)
-    val store = Store.fromId(attempt.storeId)
+    val store = Store.fromName(attempt.storeName)
 
     SniperCard(borderColor = fg.copy(alpha = 0.35f)) {
         Column(
@@ -293,7 +293,7 @@ private fun ProductHistoryCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = product.title,
+                        text = product.displayName,
                         style = MaterialTheme.typography.titleSmall,
                         color = SniperColors.TextPrimary,
                         maxLines = 1,
@@ -342,7 +342,7 @@ private fun ProductHistoryCard(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                StoreBadge(Store.fromId(snap.storeId))
+                                StoreBadge(Store.fromName(snap.storeName))
                                 Text(
                                     text = formatExactTimestamp(snap.checkedAt),
                                     style = MaterialTheme.typography.labelSmall,

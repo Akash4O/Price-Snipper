@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.pricesniper.app.PriceSniperApp
+import com.pricesniper.app.data.local.StoreListingEntity
 import com.pricesniper.app.data.local.TrackedProductEntity
 import com.pricesniper.app.data.model.OrderStatus
 import com.pricesniper.app.data.model.Store
@@ -31,140 +32,136 @@ class PriceCheckWorker(
         if (targets.isEmpty()) return Result.success()
 
         for (item in targets) {
-            checkSingleProduct(app, item, settings.maxDailySpendCap, settings.cancelCountdownSeconds)
-            if (targets.size > 1) delay(900L)
+            checkUnifiedProduct(app, item, settings.maxDailySpendCap, settings.cancelCountdownSeconds)
+            if (targets.size > 1) delay(800L)
         }
 
         return Result.success()
     }
 
-    private suspend fun checkSingleProduct(
+    private suspend fun checkUnifiedProduct(
         app: PriceSniperApp,
         item: TrackedProductEntity,
         maxDailySpendCap: Double,
         countdownSeconds: Int
     ) {
         val repo = app.repository
-        val primaryStore = Store.fromId(item.storeId)
-
-        var bestUrl = item.url
-        var bestStore = primaryStore
-        var bestPrice = 0.0
-        var bestInStock = false
-        var bestRating = item.sellerRating
-
-        val primaryResult = PriceScraperEngine.scrapeProduct(applicationContext, item.url, primaryStore)
-        var updated = repo.recordScrapeResult(item, primaryStore, primaryResult, listingToUpdate = null)
-        if (primaryResult.success && primaryResult.currentPrice > 0.0) {
-            bestPrice = primaryResult.currentPrice
-            bestInStock = primaryResult.inStock
-            bestRating = if (primaryResult.sellerRating > 0f) primaryResult.sellerRating else bestRating
-        }
-
-        // Check any additional cross-store URLs attached to this tracked product
         val listings = repo.getListingsForProduct(item.id)
+        if (listings.isEmpty()) return
+
+        val updatedListings = mutableListOf<StoreListingEntity>()
         for (listing in listings) {
-            val altStore = Store.fromId(listing.storeId)
-            val altRes = PriceScraperEngine.scrapeProduct(applicationContext, listing.url, altStore)
-            updated = repo.recordScrapeResult(updated, altStore, altRes, listingToUpdate = listing)
-            if (altRes.success && altRes.currentPrice > 0.0 && altRes.inStock) {
-                if (bestPrice <= 0.0 || altRes.currentPrice < bestPrice) {
-                    bestPrice = altRes.currentPrice
-                    bestStore = altStore
-                    bestUrl = listing.url
-                    bestInStock = altRes.inStock
-                    bestRating = if (altRes.sellerRating > 0f) altRes.sellerRating else bestRating
-                }
-            }
+            val store = Store.fromName(listing.storeName)
+            val result = PriceScraperEngine.scrapeProduct(applicationContext, listing.productUrl, store)
+            val saved = repo.recordListingScrapeResult(listing, result)
+            updatedListings.add(saved)
+            if (listings.size > 1) delay(450L)
         }
 
-        if (bestPrice <= 0.0) return
+        // Update parent's lowestCurrentPrice, bestStore, and all-time low
+        val refreshedParent = repo.refreshParentSummary(item.id) ?: return
 
-        val stockOk = !updated.onlyInStock || bestInStock
-        if (!stockOk) {
-            repo.logOrderAttempt(
-                productId = updated.id,
-                productTitle = updated.title,
-                store = bestStore,
-                status = OrderStatus.OUT_OF_STOCK,
-                priceAtAttempt = bestPrice,
-                quantity = updated.quantity,
-                message = "Price checked (${NotificationHelper.formatInr(bestPrice)}), item out of stock",
-                productUrl = bestUrl
-            )
+        val eligibleListings = updatedListings.filter { listing ->
+            val stockOk = !refreshedParent.onlyInStock || listing.inStock
+            val ratingOk = refreshedParent.minSellerRating <= 0f ||
+                listing.sellerRating <= 0f ||
+                listing.sellerRating >= refreshedParent.minSellerRating
+            listing.currentPrice > 0.0 &&
+                listing.currentPrice <= refreshedParent.targetPrice &&
+                stockOk &&
+                ratingOk
+        }
+
+        // If nothing is eligible, log out-of-stock if a store met price while OOS
+        if (eligibleListings.isEmpty()) {
+            val oosHit = updatedListings.firstOrNull {
+                it.currentPrice > 0.0 && it.currentPrice <= refreshedParent.targetPrice && !it.inStock
+            }
+            if (oosHit != null) {
+                val oosStore = Store.fromName(oosHit.storeName)
+                repo.logOrderAttempt(
+                    productId = refreshedParent.id,
+                    productTitle = refreshedParent.displayName,
+                    store = oosStore,
+                    status = OrderStatus.OUT_OF_STOCK,
+                    priceAtAttempt = oosHit.currentPrice,
+                    quantity = refreshedParent.quantity,
+                    message = "${oosStore.displayName} hit ${NotificationHelper.formatInr(oosHit.currentPrice)} but is out of stock",
+                    productUrl = oosHit.productUrl
+                )
+            }
             return
         }
 
-        val ratingOk = updated.minSellerRating <= 0f || bestRating <= 0f || bestRating >= updated.minSellerRating
-        val hitTarget = bestPrice <= updated.targetPrice && ratingOk
-        if (!hitTarget) return
+        // Pick the single lowest-priced eligible store
+        val winner = eligibleListings.minByOrNull { it.currentPrice } ?: return
+        val winningStore = Store.fromName(winner.storeName)
 
-        // Always record the price drop event
         repo.logOrderAttempt(
-            productId = updated.id,
-            productTitle = updated.title,
-            store = bestStore,
+            productId = refreshedParent.id,
+            productTitle = refreshedParent.displayName,
+            store = winningStore,
             status = OrderStatus.PRICE_DROP,
-            priceAtAttempt = bestPrice,
-            quantity = updated.quantity,
-            message = "Hit target ${NotificationHelper.formatInr(updated.targetPrice)} on ${bestStore.displayName}",
-            productUrl = bestUrl
+            priceAtAttempt = winner.currentPrice,
+            quantity = refreshedParent.quantity,
+            message = "Lowest eligible store: ${winningStore.displayName} at ${NotificationHelper.formatInr(winner.currentPrice)} (target ${NotificationHelper.formatInr(refreshedParent.targetPrice)})",
+            productUrl = winner.productUrl
         )
 
-        // Cooldown guard prevents duplicate triggers until user re-arms the item
-        if (updated.orderAttempted) return
+        // Cooldown guard on the parent prevents duplicate orders across multiple stores
+        if (refreshedParent.orderAttempted) return
 
-        if (!updated.autoCodEnabled) {
-            repo.setOrderAttempted(updated.id, true)
+        if (!refreshedParent.autoCodEnabled) {
+            repo.setOrderAttempted(refreshedParent.id, true)
             NotificationHelper.showTargetPriceHitNotification(
                 context = applicationContext,
-                productId = updated.id,
-                productTitle = updated.title,
-                productUrl = bestUrl,
-                store = bestStore,
-                currentPrice = bestPrice,
-                targetPrice = updated.targetPrice,
-                quantity = updated.quantity
+                productId = refreshedParent.id,
+                productTitle = refreshedParent.displayName,
+                productUrl = winner.productUrl,
+                store = winningStore,
+                currentPrice = winner.currentPrice,
+                targetPrice = refreshedParent.targetPrice,
+                quantity = refreshedParent.quantity
             )
             return
         }
 
-        // Verify Max Daily Spend Cap before triggering Auto-COD
-        val orderTotal = bestPrice * updated.quantity
+        // Verify Max Daily Spend Cap before starting Auto-COD countdown
+        val orderTotal = winner.currentPrice * refreshedParent.quantity
         val spentToday = repo.getTodaySpend()
         if (spentToday + orderTotal > maxDailySpendCap) {
             val remaining = (maxDailySpendCap - spentToday).coerceAtLeast(0.0)
             repo.logOrderAttempt(
-                productId = updated.id,
-                productTitle = updated.title,
-                store = bestStore,
+                productId = refreshedParent.id,
+                productTitle = refreshedParent.displayName,
+                store = winningStore,
                 status = OrderStatus.CAP_REACHED,
-                priceAtAttempt = bestPrice,
-                quantity = updated.quantity,
-                message = "Blocked: order ${NotificationHelper.formatInr(orderTotal)} exceeds remaining daily cap ${NotificationHelper.formatInr(remaining)}",
-                productUrl = bestUrl
+                priceAtAttempt = winner.currentPrice,
+                quantity = refreshedParent.quantity,
+                message = "Blocked: ${winningStore.displayName} total ${NotificationHelper.formatInr(orderTotal)} exceeds remaining daily cap ${NotificationHelper.formatInr(remaining)}",
+                productUrl = winner.productUrl
             )
             NotificationHelper.showSpendCapBlockedNotification(
                 context = applicationContext,
-                productId = updated.id,
-                productTitle = updated.title,
+                productId = refreshedParent.id,
+                productTitle = refreshedParent.displayName,
                 orderTotal = orderTotal,
                 capRemaining = remaining
             )
             return
         }
 
-        // Set cooldown flag and fire the pre-order cancel countdown
-        repo.setOrderAttempted(updated.id, true)
+        // Immediately mark orderAttempted = true on PARENT before launching countdown
+        repo.setOrderAttempted(refreshedParent.id, true)
         PreOrderCountdownService.startCountdown(
             context = applicationContext,
-            productId = updated.id,
-            productTitle = updated.title,
-            productUrl = bestUrl,
-            store = bestStore,
-            currentPrice = bestPrice,
-            targetPrice = updated.targetPrice,
-            quantity = updated.quantity,
+            productId = refreshedParent.id,
+            productTitle = refreshedParent.displayName,
+            productUrl = winner.productUrl,
+            store = winningStore,
+            currentPrice = winner.currentPrice,
+            targetPrice = refreshedParent.targetPrice,
+            quantity = refreshedParent.quantity,
             countdownSeconds = countdownSeconds,
             isTest = false
         )
